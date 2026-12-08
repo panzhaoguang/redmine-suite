@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.p12
+*.pem
+_user_meta.json
+scripts/mock/_mock_state.json
+tests/fixtures/.rmx-import-state.json
+.DS_Store
