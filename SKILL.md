@@ -1,9 +1,9 @@
 ---
 name: redmine-suite
-description: "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题(issue)查询/新建/修改/状态流转/关闭/重开/指派/备注/子任务、耗时查记改。参数一律支持 id 或名称。用于任何 Redmine 读写。"
+description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.3.0"
+  version: "2.4.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -33,6 +33,11 @@ metadata:
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
 | 只要几个字段 | `RMX issue list --limit 20 --jq '.[].id'` · `RMX me -q .login` |
 | 导 CSV | `RMX issue list --full --jq '.[] \| [.id, .status.name] \| @csv'` |
+| 看附件 / 下载 | `RMX issue show 123 --include attachments` · `RMX attachments download 1186 -d ./dl` |
+| 上传附件 | `RMX issue attach 123 --file ./shot.png --yes` |
+| 搜索 | `RMX search "现货申报" --scope issues --limit 20 --md` |
+| Wiki | `RMX wiki list 5` · `RMX wiki show 5 Home` · `RMX wiki save 5 Home --text-file a.md --yes` |
+| 删除 | `RMX issue delete 123 --yes` · `RMX time delete 54298 --yes` · `RMX attachments delete 1186 --yes` |
 | 其他端点兜底 | `RMX raw --path /issue_statuses.json` |
 
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes，非交互加 `--yes`）→ 审计日志。
@@ -67,9 +72,10 @@ metadata:
 
 1. API Key 只从 stdin 或环境变量进入，永不进参数、文档、日志、聊天
 2. 写操作必须走 dry-run → 确认 → 审计，不绕过
-3. 删除只能 `RMX raw --method DELETE --path ...`（同样过门禁）
-4. `verify_tls=false` 视为异常，doctor 标 fail
-5. 展示数字必须带口径，权限降级必须说明
+3. 删除走 `issue delete` / `time delete` / `attachments delete` / `wiki delete`（同样 dry-run + `--yes` 门禁）；其他删除只能 `raw --method DELETE`
+4. 附件下载不覆盖已有文件（需 `--clobber`），拒绝以 `.` 开头的文件名（需 `--allow-hidden`）
+5. `verify_tls=false` 视为异常，doctor 标 fail
+6. 展示数字必须带口径，权限降级必须说明
 
 ## 4. 参考（按需加载，不要预读）
 

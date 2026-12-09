@@ -1620,6 +1620,290 @@ def cmd_time_update(args) -> int:
     emit(args, {"id": args.id, "updated": te})
     return EXIT_OK
 
+# ================================================================ 附件 / 搜索 / wiki
+
+def _fmt_size(n) -> str:
+    try:
+        n = int(n or 0)
+    except (TypeError, ValueError):
+        return "-"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n/1:.1f}{unit}"
+        n /= 1024.0
+    return f"{n}B"
+
+
+def cmd_attachment_get(args) -> int:
+    client, cfg = make_client(args)
+    t0 = time.time()
+    data = client.get(f"/attachments/{args.id}.json")
+    audit_call(args, client, "GET", f"/attachments/{args.id}.json", t0=t0)
+    a = (data or {}).get("attachment", {}) or {}
+    emit(args, {"id": a.get("id"), "filename": a.get("filename"),
+                "filesize": a.get("filesize"), "size": _fmt_size(a.get("filesize")),
+                "content_type": a.get("content_type"),
+                "author": output.pick(a, "author", "name"),
+                "created_on": a.get("created_on"),
+                "description": a.get("description"),
+                "content_url": a.get("content_url")})
+
+
+def cmd_attachment_download(args) -> int:
+    client, cfg = make_client(args)
+    t0 = time.time()
+    data = client.get(f"/attachments/{args.id}.json")
+    audit_call(args, client, "GET", f"/attachments/{args.id}.json", t0=t0)
+    a = (data or {}).get("attachment", {}) or {}
+    url = a.get("content_url")
+    if not url:
+        raise RedmineError("NO_CONTENT_URL", "该附件没有 content_url，无法下载",
+                           exit_code=errmod.EXIT_INVALID)
+    filename = a.get("filename") or f"attachment-{args.id}"
+    if str(filename).startswith(".") and not args.allow_hidden:
+        raise RedmineError("HIDDEN_FILENAME",
+                           f"拒绝保存隐藏文件名: {filename}",
+                           hint="确实需要就加 --allow-hidden，或用 --path 指定路径",
+                           exit_code=EXIT_USAGE)
+    if args.path == "-":
+        # 流到 stdout，供管道/二进制消费
+        buf = sys.stdout.buffer
+        req = client.request  # 复用认证：直接走 download 到临时文件过大，这里用 urllib
+        import tempfile
+        tmp = tempfile.NamedTemporaryFile(delete=False)
+        tmp.close()
+        try:
+            n = client.download(url, tmp.name)
+            with open(tmp.name, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    buf.write(chunk)
+        finally:
+            os.unlink(tmp.name)
+        print(f"已下载 {n} 字节 → stdout", file=sys.stderr)
+        return EXIT_OK
+    if args.path:
+        dest = Path(os.path.expanduser(args.path))
+    else:
+        dest = Path(os.path.expanduser(args.dir or ".")) / filename
+    if dest.parent and not dest.parent.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and not args.clobber:
+        raise RedmineError("ALREADY_EXISTS", f"目标文件已存在: {dest}",
+                           hint="加 --clobber 覆盖，或换 --path", exit_code=EXIT_USAGE)
+    n = client.download(url, dest)
+    audit_call(args, client, "GET", url, t0=t0)
+    emit(args, {"saved": str(dest), "bytes": n, "filename": filename})
+
+
+def cmd_attachment_upload(args) -> int:
+    client, cfg = make_client(args)
+    f = Path(os.path.expanduser(args.file))
+    if not f.exists():
+        raise RedmineError("FILE_NOT_FOUND", f"文件不存在: {f}", exit_code=EXIT_USAGE)
+    t0 = time.time()
+    up = client.upload(str(f), filename=args.filename, content_type=args.content_type)
+    audit_call(args, client, "POST", "/uploads.json", t0=t0)
+    emit(args, {"token": up.get("token"), "filename": up.get("filename"),
+                "bytes": f.stat().st_size,
+                "next": "用 rmx issue attach <issue-id> --file <本地文件> 一步完成上传+关联"})
+
+
+def cmd_attachment_delete(args) -> int:
+    client, cfg = make_client(args)
+    path = f"/attachments/{args.id}.json"
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "DELETE", "path": path})
+        audit_call(args, client, "DELETE", path, ok=True, dry_run=True)
+        return EXIT_OK
+    confirm_or_exit(args, f"删除附件 #{args.id}（不可恢复）")
+    t0 = time.time()
+    client.request("DELETE", path)
+    audit_call(args, client, "DELETE", path, t0=t0)
+    emit(args, {"deleted": args.id})
+
+
+def cmd_issue_attach(args) -> int:
+    """上传本地文件并关联到 issue（POST /uploads.json → PUT /issues/:id.json）。"""
+    client, cfg = make_client(args)
+    files = args.file or []
+    if not files:
+        raise RedmineError("MISSING_FILE", "issue attach 需要 --file", exit_code=EXIT_USAGE)
+    plan = [{"file": str(Path(os.path.expanduser(f))),
+             "exists": Path(os.path.expanduser(f)).exists()} for f in files]
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "POST+PUT",
+                    "path": f"/issues/{args.id}.json", "files": plan})
+        return EXIT_OK
+    for item in plan:
+        if not item["exists"]:
+            raise RedmineError("FILE_NOT_FOUND", f"文件不存在: {item['file']}",
+                               exit_code=EXIT_USAGE)
+    confirm_or_exit(args, f"给 #{args.id} 上传 {len(files)} 个附件")
+    uploads = []
+    t0 = time.time()
+    for f in files:
+        up = client.upload(f, content_type=args.content_type)
+        uploads.append({"token": up.get("token"), "filename": up.get("filename"),
+                        "content_type": args.content_type})
+    client.request("PUT", f"/issues/{args.id}.json", body={"issue": {"uploads": uploads}})
+    audit_call(args, client, "PUT", f"/issues/{args.id}.json", t0=t0)
+    emit(args, {"issue": args.id, "attached": [u["filename"] for u in uploads]})
+
+
+def cmd_issue_delete(args) -> int:
+    client, cfg = make_client(args)
+    path = f"/issues/{args.id}.json"
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "DELETE", "path": path})
+        audit_call(args, client, "DELETE", path, ok=True, dry_run=True)
+        return EXIT_OK
+    confirm_or_exit(args, f"删除问题 #{args.id}（及子任务关联，不可恢复）")
+    t0 = time.time()
+    client.request("DELETE", path)
+    audit_call(args, client, "DELETE", path, t0=t0)
+    emit(args, {"deleted": args.id, "type": "issue"})
+
+
+def cmd_time_delete(args) -> int:
+    client, cfg = make_client(args)
+    path = f"/time_entries/{args.id}.json"
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "DELETE", "path": path})
+        audit_call(args, client, "DELETE", path, ok=True, dry_run=True)
+        return EXIT_OK
+    confirm_or_exit(args, f"删除耗时 #{args.id}（不可恢复）")
+    t0 = time.time()
+    client.request("DELETE", path)
+    audit_call(args, client, "DELETE", path, t0=t0)
+    emit(args, {"deleted": args.id, "type": "time_entry"})
+
+
+def cmd_search(args) -> int:
+    client, cfg = make_client(args)
+    params = {"q": args.query, "limit": args.limit or 25}
+    if args.scope:
+        params["scope"] = args.scope
+    if args.project:
+        params["project_id"] = resolvelib.resolve_project(client, args.project)
+    if args.offset:
+        params["offset"] = args.offset
+    t0 = time.time()
+    data = client.get("/search.json", params) or {}
+    audit_call(args, client, "GET", "/search.json", params, t0=t0)
+    rows = []
+    for r in data.get("results", []) or []:
+        rows.append({"type": r.get("type"), "id": r.get("id"), "title": r.get("title"),
+                     "url": r.get("url"), "datetime": r.get("datetime"),
+                     "description": r.get("description")})
+    meta = {"total": data.get("total_count"), "returned": len(rows),
+            "offset": data.get("offset"), "limit": data.get("limit")}
+    emit(args, rows, meta,
+         md=output.md_table(["类型", "ID", "标题", "时间"],
+                            [[r["type"], r["id"], r["title"], r["datetime"]] for r in rows],
+                            f"搜索: {args.query}") if args.md else None)
+
+
+def _wiki_404(e: RedmineError, what: str) -> RedmineError:
+    if getattr(e, "status", None) != 404:
+        return e
+    return RedmineError(
+        "WIKI_NOT_FOUND", f"{what}不存在或该项目未启用 Wiki 模块",
+        hint="确认项目「模块」里勾选了 Wiki；页面标题要区分大小写，"
+             "用 rmx wiki list <project> 查看已有页面",
+        status=404, exit_code=errmod.EXIT_FORBIDDEN)
+
+
+def cmd_wiki_list(args) -> int:
+    client, cfg = make_client(args)
+    pid = resolvelib.resolve_project(client, args.project)
+    t0 = time.time()
+    try:
+        data = client.get(f"/projects/{pid}/wiki/index.json") or {}
+    except RedmineError as e:
+        raise _wiki_404(e, f"项目 {pid} 的 wiki 索引") from None
+    audit_call(args, client, "GET", f"/projects/{pid}/wiki/index.json", t0=t0)
+    pages = data.get("wiki_pages", []) or []
+    rows = [{"title": p.get("title"), "version": p.get("version"),
+             "parent": output.pick(p, "parent", "title"),
+             "updated_on": p.get("updated_on")} for p in pages]
+    emit(args, rows, None,
+         md=output.md_table(["标题", "版本", "父页面", "更新"],
+                            [[r["title"], r["version"], r["parent"], r["updated_on"]]
+                             for r in rows], "Wiki 页面") if args.md else None)
+
+
+def _wiki_path(pid, title):
+    from urllib.parse import quote
+    return f"/projects/{pid}/wiki/{quote(str(title), safe='')}.json"
+
+
+def cmd_wiki_show(args) -> int:
+    client, cfg = make_client(args)
+    pid = resolvelib.resolve_project(client, args.project)
+    path = _wiki_path(pid, args.title)
+    t0 = time.time()
+    try:
+        data = client.get(path) or {}
+    except RedmineError as e:
+        raise _wiki_404(e, f"wiki 页面「{args.title}」") from None
+    audit_call(args, client, "GET", path, t0=t0)
+    page = data.get("wiki_page", {}) or {}
+    emit(args, {"title": page.get("title"), "version": page.get("version"),
+                "parent": output.pick(page, "parent", "title"),
+                "author": output.pick(page, "author", "name"),
+                "updated_on": page.get("updated_on"), "text": page.get("text")})
+
+
+def cmd_wiki_save(args) -> int:
+    text = args.text
+    if args.text_file:
+        text = Path(os.path.expanduser(args.text_file)).read_text(encoding="utf-8")
+    elif args.text_stdin:
+        text = sys.stdin.read()
+    if text is None:
+        raise RedmineError("MISSING_TEXT", "wiki save 需要 --text / --text-file / --text-stdin",
+                           exit_code=EXIT_USAGE)
+    client, cfg = make_client(args)
+    pid = resolvelib.resolve_project(client, args.project)
+    path = _wiki_path(pid, args.title)
+    payload = {"wiki_page": {"text": text}}
+    if args.comments:
+        payload["wiki_page"]["comments"] = args.comments
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "PUT|POST", "path": path,
+                    "text_chars": len(text)})
+        return EXIT_OK
+    confirm_or_exit(args, f"写入 wiki「{args.title}」（{len(text)} 字）")
+    t0 = time.time()
+    try:
+        client.request("PUT", path, body=payload)
+        method = "PUT"
+    except RedmineError as e:
+        if e.status != 404:
+            raise
+        client.request("POST", f"/projects/{pid}/wiki.json", body=payload)
+        method = "POST"
+    audit_call(args, client, method, path, t0=t0)
+    emit(args, {"saved": args.title, "method": method, "chars": len(text)})
+
+
+def cmd_wiki_delete(args) -> int:
+    client, cfg = make_client(args)
+    pid = resolvelib.resolve_project(client, args.project)
+    path = _wiki_path(pid, args.title)
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "DELETE", "path": path})
+        return EXIT_OK
+    confirm_or_exit(args, f"删除 wiki「{args.title}」（不可恢复）")
+    t0 = time.time()
+    client.request("DELETE", path)
+    audit_call(args, client, "DELETE", path, t0=t0)
+    emit(args, {"deleted": args.title})
+
+
 # ================================================================ meta
 
 def cmd_meta(args) -> int:
@@ -1743,7 +2027,7 @@ def build_parser() -> argparse.ArgumentParser:
     """基础操作：认证/证书、项目查询与基本信息修改、成员/版本、问题查改建流转与子任务、
     耗时查记改、meta、raw。"""
     parser = argparse.ArgumentParser(
-        prog="rmx", description="Redmine 基础操作 CLI（认证与证书 / 项目 / 问题 / 耗时）")
+        prog="rmx", description="Redmine CLI（认证与证书 / 项目 / 问题 / 耗时 / 附件 / 搜索 / wiki）")
     sub = parser.add_subparsers(dest="cmd")
 
     # ---------------- config：认证 ----------------
@@ -1912,6 +2196,15 @@ def build_parser() -> argparse.ArgumentParser:
     p6.add_argument("--assignee", type=int)
     p6.add_argument("--desc")
     p6.set_defaults(func=cmd_issue_subtask)
+    p7 = psub.add_parser("attach", help="上传本地文件并关联到问题")
+    p7.add_argument("id", type=int)
+    p7.add_argument("--file", action="append", required=True, help="可重复")
+    p7.add_argument("--content-type", dest="content_type",
+                    default="application/octet-stream")
+    p7.set_defaults(func=cmd_issue_attach)
+    p8 = psub.add_parser("delete", help="删除问题（不可恢复）")
+    p8.add_argument("id", type=int)
+    p8.set_defaults(func=cmd_issue_delete)
 
     # ---------------- time：查 / 记 ----------------
     p = sub.add_parser("time", help="耗时查询与登记")
@@ -1937,6 +2230,64 @@ def build_parser() -> argparse.ArgumentParser:
     p4.add_argument("--comment", help="≤255 字符")
     p4.add_argument("--user", type=int, help="改归属人（需相应权限）")
     p4.set_defaults(func=cmd_time_update)
+    p5 = psub.add_parser("delete", help="删除耗时（不可恢复）")
+    p5.add_argument("id", type=int)
+    p5.set_defaults(func=cmd_time_delete)
+
+    # ---------------- attachments：附件 ----------------
+    pa = sub.add_parser("attachments", help="附件：元数据 / 下载 / 上传 / 删除")
+    pasub = pa.add_subparsers(dest="attachment_cmd")
+    a1 = pasub.add_parser("get", help="附件元数据（含 content_url）")
+    a1.add_argument("id", type=int)
+    a1.set_defaults(func=cmd_attachment_get)
+    a2 = pasub.add_parser("download", help="下载附件（--path - 可直接流到 stdout）")
+    a2.add_argument("id", type=int)
+    a2.add_argument("-d", "--dir", help="保存目录（默认当前目录，文件名用服务端 filename）")
+    a2.add_argument("--path", help="精确路径，或 - 表示写到 stdout")
+    a2.add_argument("--clobber", action="store_true", help="覆盖已存在文件")
+    a2.add_argument("--allow-hidden", action="store_true", help="允许保存以 . 开头的文件名")
+    a2.set_defaults(func=cmd_attachment_download)
+    a3 = pasub.add_parser("upload", help="只上传拿 token（一步关联用 issue attach）")
+    a3.add_argument("file")
+    a3.add_argument("--filename")
+    a3.add_argument("--content-type", dest="content_type",
+                    default="application/octet-stream")
+    a3.set_defaults(func=cmd_attachment_upload)
+    a4 = pasub.add_parser("delete", help="删除附件（不可恢复）")
+    a4.add_argument("id", type=int)
+    a4.set_defaults(func=cmd_attachment_delete)
+
+    # ---------------- search：搜索 ----------------
+    ps = sub.add_parser("search", help="搜索问题/wiki/新闻/消息（GET /search.json）")
+    ps.add_argument("query")
+    ps.add_argument("--scope", help="issues/wiki/news/messages/documents/changesets")
+    ps.add_argument("--project", help="限定项目：id / identifier / 名称")
+    ps.add_argument("--limit", type=int, default=25)
+    ps.add_argument("--offset", type=int)
+    ps.set_defaults(func=cmd_search)
+
+    # ---------------- wiki：页面读写 ----------------
+    pw = sub.add_parser("wiki", help="Wiki 页面读写")
+    pwsub = pw.add_subparsers(dest="wiki_cmd")
+    w1 = pwsub.add_parser("list", help="页面索引")
+    w1.add_argument("project")
+    w1.set_defaults(func=cmd_wiki_list)
+    w2 = pwsub.add_parser("show", help="读页面正文")
+    w2.add_argument("project")
+    w2.add_argument("title")
+    w2.set_defaults(func=cmd_wiki_show)
+    w3 = pwsub.add_parser("save", help="写页面（存在则更新，不存在则新建）")
+    w3.add_argument("project")
+    w3.add_argument("title")
+    w3.add_argument("--text")
+    w3.add_argument("--text-file", dest="text_file")
+    w3.add_argument("--text-stdin", dest="text_stdin", action="store_true")
+    w3.add_argument("--comments", help="版本备注")
+    w3.set_defaults(func=cmd_wiki_save)
+    w4 = pwsub.add_parser("delete", help="删除页面（不可恢复）")
+    w4.add_argument("project")
+    w4.add_argument("title")
+    w4.set_defaults(func=cmd_wiki_delete)
 
     # ---------------- meta：枚举（建单/流转/报工要用到 id） ----------------
     p = sub.add_parser("meta", help="状态/跟踪器/优先级/活动 枚举")
@@ -2040,7 +2391,7 @@ def main(argv=None) -> int:
     args.rmx_cmd = args.cmd
     # 子命令名细化（config init 等）
     for attr in ("config_cmd", "project_cmd", "issue_cmd", "time_cmd",
-                 "meta_cmd", "cert_cmd"):
+                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd"):
         if getattr(args, attr, None):
             args.rmx_cmd = f"{args.cmd} {getattr(args, attr)}"
     try:

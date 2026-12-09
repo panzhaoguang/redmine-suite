@@ -75,6 +75,42 @@ RMX project update 1 --no-is-public --yes                        # 转私有
 RMX project update 1 --inherit-members --yes                     # 继承父项目成员
 ```
 
+## 附件
+
+```bash
+RMX issue show 123 --include attachments          # 拿到附件 id/filename/filesize
+RMX attachments get 1186                          # 元数据（content_url）
+RMX attachments download 1186 -d ./dl             # 按服务端文件名保存
+RMX attachments download 1186 --path ./a.png      # 指定路径
+RMX attachments download 1186 --path - > a.png    # 流到 stdout
+RMX issue attach 123 --file ./shot.png [--file b.log] --yes   # 上传并关联
+RMX attachments delete 1186 --yes
+```
+
+下载不会覆盖已有文件（要覆盖加 `--clobber`）；以 `.` 开头的文件名默认拒绝（`--allow-hidden` 放行）。
+
+## 搜索与 Wiki
+
+```bash
+RMX search "现货申报" --scope issues --limit 20 --md
+RMX search "评审" --scope wiki --project 5
+RMX wiki list 5                       # 页面索引
+RMX wiki show 5 Home
+RMX wiki save 5 Home --text-file home.md --comments "补充运维章节" --yes
+RMX wiki save 5 新页面 --text-stdin --yes
+RMX wiki delete 5 Home --yes
+```
+
+wiki 404 多半是项目没勾选「Wiki」模块，报错里会直接提示。
+
+## 删除
+
+```bash
+RMX issue delete 123 --dry-run       # 先看 method/path
+RMX issue delete 123 --yes
+RMX time delete 54298 --yes
+```
+
 ## 配置、证书与排障
 
 ```bash

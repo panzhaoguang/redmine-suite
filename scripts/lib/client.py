@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import ssl
 import time
@@ -80,7 +81,7 @@ class RedmineClient:
         # （项目名、版本名、wiki 标题都可能带中文）
         if any(ord(ch) > 126 for ch in path) or " " in path:
             path = urllib.parse.quote(path, safe="/%?&=+:,")
-        url = self.base_url + path
+        url = path if path.startswith(("http://", "https://")) else self.base_url + path
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
         headers = {
@@ -199,6 +200,49 @@ class RedmineClient:
         meta = {"total": total, "returned": len(items), "endpoint": path,
                 "pages_fetched": (offset // PAGE_LIMIT) + 1}
         return items, meta
+
+    # ---------------------------------------------------------------- 附件
+
+    def download(self, url: str, dest, chunk: int = 65536) -> int:
+        """按 content_url 下载二进制，带同一个 API Key。返回字节数。"""
+        req = urllib.request.Request(url, headers={"X-Redmine-API-Key": self.api_key})
+        written = 0
+        with urllib.request.urlopen(req, timeout=getattr(self, "timeout", DEFAULT_TIMEOUT),
+                                    context=self._ssl_context()) as resp, open(dest, "wb") as fh:
+            while True:
+                buf = resp.read(chunk)
+                if not buf:
+                    break
+                fh.write(buf)
+                written += len(buf)
+        return written
+
+    def upload(self, file_path: str, filename: str | None = None,
+               content_type: str = "application/octet-stream") -> dict:
+        """POST /uploads.json：先传文件拿 token，再由调用方关联到 issue/wiki。"""
+        with open(file_path, "rb") as fh:
+            raw = fh.read()
+        headers = {
+            "X-Redmine-API-Key": self.api_key,
+            "Content-Type": content_type,
+            "Accept": "application/json",
+        }
+        url = self.base_url + "/uploads.json"
+        req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=getattr(self, "timeout", DEFAULT_TIMEOUT),
+                                        context=self._ssl_context()) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            raise http_error(e.code, body, "/uploads.json") from None
+        upload = (payload or {}).get("upload") or {}
+        upload.setdefault("filename", filename or os.path.basename(file_path))
+        return upload
 
     # ---------------------------------------------------------------- 探测/降级
 

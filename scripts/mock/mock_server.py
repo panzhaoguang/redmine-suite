@@ -145,6 +145,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _send_bytes(self, status: int, payload: bytes, ctype: str):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Date", self.date_time_string())
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def _json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", 0))
         if not length:
@@ -236,6 +244,38 @@ class Handler(BaseHTTPRequestHandler):
                              "offset": 0, "limit": limit})
         elif path == "/projects/1/versions.json":
             self._send(200, {"versions": VERSIONS, "total_count": len(VERSIONS)})
+        elif path == "/attachments/1.json":
+            self._send(200, {"attachment": {
+                "id": 1, "filename": "note.txt", "filesize": 13,
+                "content_type": "text/plain", "author": {"id": 10, "name": "成员0号"},
+                "created_on": "2026-11-20T10:00:00Z", "description": "示例附件",
+                "content_url": f"http://127.0.0.1:{self.server.server_address[1]}"
+                               "/attachments/download/1/note.txt"}})
+        elif path == "/attachments/download/1/note.txt":
+            self._send_bytes(200, b"hello redmine", "text/plain")
+        elif path == "/search.json":
+            q = q or {}
+            self._send(200, {"results": [
+                {"id": 1, "title": "测试问题 #1", "type": "issue", "url": "/issues/1",
+                 "description": "mock 命中", "datetime": "2026-11-10T09:00:00Z"},
+                {"id": 2, "title": "Wiki Home", "type": "wiki-page",
+                 "url": "/projects/1/wiki/Home", "description": "", "datetime": None}],
+                "total_count": 2, "offset": 0, "limit": 25})
+        elif re.fullmatch(r"/projects/\d+/wiki/index\.json", path):
+            self._send(200, {"wiki_pages": [
+                {"title": "Home", "version": 3, "parent": None,
+                 "updated_on": "2026-11-01T10:00:00Z"},
+                {"title": "子页面 一", "version": 1, "parent": {"title": "Home"},
+                 "updated_on": "2026-11-02T10:00:00Z"}]})
+        elif re.fullmatch(r"/projects/\d+/wiki/.+\.json", path):
+            title = re.match(r"/projects/\d+/wiki/(.+)\.json", path).group(1)
+            if title == "Missing":
+                self._send(404, {"errors": ["Page not found"]})
+                return
+            self._send(200, {"wiki_page": {
+                "title": title, "version": 2, "parent": None,
+                "author": {"id": 10, "name": "成员0号"},
+                "updated_on": "2026-11-01T10:00:00Z", "text": "# 标题\n\n正文"}})
         elif path == "/issue_statuses.json":
             self._send(200, {"issue_statuses": STATUSES})
         elif path == "/trackers.json":
@@ -284,6 +324,13 @@ class Handler(BaseHTTPRequestHandler):
             new_issue["parent"] = ({"id": issue["parent_issue_id"]}
                                    if issue.get("parent_issue_id") else None)
             self._send(201, {"issue": new_issue})
+        elif parts.path == "/uploads.json":
+            raw = body or {}
+            self._send(201, {"upload": {"token": "tok-1",
+                                        "filename": raw.get("filename") or "file.bin"}})
+        elif re.fullmatch(r"/projects/\d+/wiki\.json", parts.path):
+            self._send(201, {"wiki_page": {"title": (body.get("wiki_page") or {}).get("title", "New"),
+                                           "version": 1}})
         elif parts.path == "/time_entries.json":
             te = body.get("time_entry", {})
             if not te.get("hours"):
@@ -325,6 +372,14 @@ class Handler(BaseHTTPRequestHandler):
             bump_state("time_entries_updated")
             self._send(204, "")
             return
+        m = re.fullmatch(r"/projects/(\d+)/wiki/(.+)\.json", parts.path)
+        if m:
+            title = m.group(2)
+            if title in ("Home", "子页面%20一"):
+                self._send(204, "")
+            else:
+                self._send(404, {"errors": ["Page not found"]})
+            return
         m = re.fullmatch(r"/projects/(\d+)\.json", parts.path)
         if m:
             pid = int(m.group(1))
@@ -339,6 +394,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204, "")
             return
         self._send(404, {"errors": [f"{parts.path} not found"]})
+
+
+    def do_DELETE(self):
+        parts = urlsplit(self.path)
+        path = parts.path
+        if (re.fullmatch(r"/issues/\d+\.json", path)
+                or re.fullmatch(r"/time_entries/\d+\.json", path)
+                or re.fullmatch(r"/attachments/\d+\.json", path)
+                or re.fullmatch(r"/projects/\d+/wiki/.+\.json", path)):
+            self._send(204, "")
+            return
+        self._send(404, {"errors": [f"{path} not found"]})
 
 
 def main():

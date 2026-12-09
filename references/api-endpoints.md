@@ -54,6 +54,19 @@
 | `GET /projects/:id/versions.json` | 版本/里程碑，`status=open\|locked\|closed\|*`，非分页风格 |
 | 版本字段 | `name, status, sharing, due_date, description, estimated_hours, spent_hours` |
 
+## 附件 / 搜索 / Wiki
+
+| 端点 | 说明 |
+|---|---|
+| `GET /attachments/:id.json` | 元数据；`content_url` 是完整地址，下载要带同一个 `X-Redmine-API-Key` |
+| `POST /uploads.json` | 请求体为文件原始字节，`Content-Type: application/octet-stream`，返回 `upload.token` |
+| `PUT /issues/:id.json` | `{"issue":{"uploads":[{"token","filename","content_type"}]}}` 关联附件 |
+| `DELETE /attachments/:id.json` | 删除附件（Redmine 5.0+） |
+| `GET /search.json` | `q` + `scope`(issues/wiki/news/messages/documents/changesets) + `project_id` + `limit`/`offset` |
+| `GET /projects/:id/wiki/index.json` | 页面索引，非分页 |
+| `GET\|PUT /projects/:id/wiki/:title.json` | PUT 更新；不存在返回 404，改用 `POST /projects/:id/wiki.json` 新建 |
+| `DELETE /projects/:id/wiki/:title.json` | 删除页面 |
+
 ## /users/current.json
 
 - 自己：`GET /users/current.json`（`include=memberships` 拿角色字典）

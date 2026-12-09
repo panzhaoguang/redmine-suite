@@ -577,6 +577,123 @@ class TestNeutralize(unittest.TestCase):
         self.assertEqual(output.neutralize("正常中文 abc"), "正常中文 abc")
 
 
+class TestAttachments(unittest.TestCase):
+    def test_get_metadata(self):
+        out = parse_out(run_rmx(["attachments", "get", "1", "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["filename"], "note.txt")
+        self.assertIn("content_url", out["data"])
+
+    def test_download_to_dir(self):
+        d = tempfile.mkdtemp(prefix="rmx-dl-")
+        out = parse_out(run_rmx(["attachments", "download", "1", "-d", d, "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["bytes"], 13)
+        with open(Path(d) / "note.txt", "rb") as fh:
+            self.assertEqual(fh.read(), b"hello redmine")
+
+    def test_download_refuses_overwrite(self):
+        d = tempfile.mkdtemp(prefix="rmx-dl2-")
+        (Path(d) / "note.txt").write_text("old")
+        p = run_rmx(["attachments", "download", "1", "-d", d, "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "ALREADY_EXISTS")
+
+    def test_download_clobber(self):
+        d = tempfile.mkdtemp(prefix="rmx-dl3-")
+        (Path(d) / "note.txt").write_text("old")
+        out = parse_out(run_rmx(["attachments", "download", "1", "-d", d, "--clobber",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["bytes"], 13)
+
+    def test_issue_attach_dry_run(self):
+        f = Path(tempfile.mkdtemp()) / "a.txt"
+        f.write_text("x")
+        out = parse_out(run_rmx(["issue", "attach", "1", "--file", str(f), "--dry-run",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["method"], "POST+PUT")
+
+    def test_issue_attach_missing_file(self):
+        p = run_rmx(["issue", "attach", "1", "--file", "/nope/x.txt", "--yes", "--json"],
+                    env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "FILE_NOT_FOUND")
+
+
+class TestDeleteCommands(unittest.TestCase):
+    def test_issue_delete_dry_run(self):
+        out = parse_out(run_rmx(["issue", "delete", "1", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["method"], "DELETE")
+
+    def test_issue_delete_requires_yes(self):
+        p = run_rmx(["issue", "delete", "1", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 10)
+
+    def test_issue_delete_ok(self):
+        p = run_rmx(["issue", "delete", "1", "--yes", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_time_delete_ok(self):
+        out = parse_out(run_rmx(["time", "delete", "1", "--yes", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["type"], "time_entry")
+
+
+class TestSearch(unittest.TestCase):
+    def test_search_returns_rows(self):
+        out = parse_out(run_rmx(["search", "测试", "--limit", "5", "--json"],
+                                env_extra=online()))
+        self.assertEqual(len(out["data"]), 2)
+        self.assertEqual(out["meta"]["total"], 2)
+
+    def test_search_scope_and_project(self):
+        out = parse_out(run_rmx(["search", "测试", "--scope", "issues", "--project", "1",
+                                 "--json"], env_extra=online()))
+        self.assertTrue(out["data"])
+
+    def test_search_md(self):
+        p = run_rmx(["search", "测试", "--md"], env_extra=online())
+        self.assertIn("| 类型 |", p.stdout)
+
+
+class TestWiki(unittest.TestCase):
+    def test_list(self):
+        out = parse_out(run_rmx(["wiki", "list", "1", "--json"], env_extra=online()))
+        self.assertEqual(out["data"][0]["title"], "Home")
+
+    def test_show(self):
+        out = parse_out(run_rmx(["wiki", "show", "1", "Home", "--json"], env_extra=online()))
+        self.assertIn("正文", out["data"]["text"])
+
+    def test_show_missing(self):
+        p = run_rmx(["wiki", "show", "1", "Missing", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 5)
+
+    def test_save_dry_run(self):
+        out = parse_out(run_rmx(["wiki", "save", "1", "Home", "--text", "hi", "--dry-run",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["text_chars"], 2)
+
+    def test_save_update_existing(self):
+        out = parse_out(run_rmx(["wiki", "save", "1", "Home", "--text", "hi", "--yes",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["method"], "PUT")
+
+    def test_save_creates_when_404(self):
+        out = parse_out(run_rmx(["wiki", "save", "1", "新页面", "--text", "hi", "--yes",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["method"], "POST")
+
+    def test_save_requires_text(self):
+        p = run_rmx(["wiki", "save", "1", "Home", "--yes", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+
+    def test_delete_dry_run(self):
+        out = parse_out(run_rmx(["wiki", "delete", "1", "Home", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["method"], "DELETE")
+
+
 class TestRemovedCommands(unittest.TestCase):
     """已裁掉的功能必须干净报错，不能残留半个命令。"""
 
