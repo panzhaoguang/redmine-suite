@@ -1546,6 +1546,8 @@ def cmd_time_list(args) -> int:
         args.project = resolvelib.resolve_project(client, args.project)
     normalize_args(args, client, args.project)
     params = _time_params(args)
+    if getattr(args, "group", None):
+        return _time_list_by_group(client, args, params)
     t0 = time.time()
     if getattr(args, "all", False):
         entries, meta = client.get_all("/time_entries.json", params)
@@ -1574,6 +1576,57 @@ def cmd_time_list(args) -> int:
                               num.fmt_hours(e.get("hours_value")),
                               e.get("comments") or "-"] for e in entries],
                             "耗时记录") if args.md else None)
+    return EXIT_OK
+
+
+def _time_list_by_group(client, args, params) -> int:
+    """按群组汇总：逐成员查同一时间窗后合并（Redmine 没有按群组过滤工时的端点）。"""
+    if not (args.from_date or args.to_date or args.spent_on):
+        raise RedmineError(
+            "RANGE_REQUIRED",
+            "按部门/群组查耗时必须给时间范围，否则等于全库扫描",
+            hint="加 --from 2026-12-01 --to 2026-12-07，或 --spent-on 2026-12-08",
+            exit_code=EXIT_USAGE)
+    gid = resolvelib.resolve_group(client, args.group)
+    members = resolvelib.group_members(client, gid)
+    if not members:
+        raise RedmineError("EMPTY_GROUP", f"群组 {args.group} 没有成员", exit_code=EXIT_USAGE)
+    base = {k: v for k, v in params.items() if k != "user_id"}
+    entries, seen, warnings_list = [], set(), []
+    t0 = time.time()
+    for m in members:
+        p = dict(base, user_id=m["id"])
+        rows, _meta = client.get_all("/time_entries.json", p)
+        for e in rows:
+            if e.get("id") in seen:
+                continue
+            seen.add(e.get("id"))
+            entries.append(e)
+    audit_call(args, client, "GET", "/time_entries.json", dict(base, group_id=gid), t0=t0)
+    entries.sort(key=lambda e: (e.get("spent_on") or "", e.get("id") or 0), reverse=True)
+    total_hours = 0.0
+    for e in entries:
+        e["hours_value"] = num.parse_hours(e.get("hours"))
+        total_hours += e["hours_value"] or 0
+        e["user_name"] = next((m["name"] for m in members
+                               if m["id"] == output.pick(e, "user", "id")), None)
+    if args.user:
+        warnings_list.append("--user 已忽略：按群组查询会覆盖全部成员")
+    meta = {"total": len(entries), "returned": len(entries), "group_id": gid,
+            "group": args.group, "members": len(members),
+            "hours_total": round(total_hours, 2),
+            "range": {"from": args.from_date, "to": args.to_date,
+                      "spent_on": args.spent_on}}
+    emit(args, entries, meta_with_warnings(meta, warnings_list),
+         md=output.md_table(["#", "日期", "人", "项目", "问题", "活动", "工时", "备注"],
+                            [[e.get("id"), e.get("spent_on"), e.get("user_name"),
+                              output.pick(e, "project", "name"),
+                              output.pick(e, "issue", "id", default="-"),
+                              output.pick(e, "activity", "name"),
+                              num.fmt_hours(e.get("hours_value")),
+                              e.get("comments") or "-"] for e in entries],
+                            f"{args.group} 耗时（{args.from_date or ''}~{args.to_date or ''}，"
+                            f"{len(entries)} 条 / {total_hours:g}h）") if args.md else None)
     return EXIT_OK
 
 
@@ -2373,6 +2426,7 @@ def build_parser() -> argparse.ArgumentParser:
     psub = p.add_subparsers(dest="time_cmd")
     p1 = psub.add_parser("list")
     _add_time_filters(p1)
+    p1.add_argument("--group", help="按群组/部门汇总（名称或 id）：逐成员查再合并，必须配时间范围")
     p1.set_defaults(func=cmd_time_list)
     p3 = psub.add_parser("log", help="登记一条耗时（先 --dry-run 预览）")
     p3.add_argument("--issue", type=int)

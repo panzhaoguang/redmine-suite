@@ -205,6 +205,19 @@ class TestProject(unittest.TestCase):
         self.assertTrue(out["data"])
         self.assertIn("spent_hours", out["data"][0])
 
+    def test_list_by_group(self):
+        out = parse_out(run_rmx(["time", "list", "--group", "创新部",
+                                 "--from", "2026-11-01", "--to", "2026-11-30",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["meta"]["group_id"], 1)
+        self.assertEqual(out["meta"]["members"], 2)
+        self.assertGreater(out["meta"]["hours_total"], 0)
+
+    def test_list_by_group_requires_range(self):
+        p = run_rmx(["time", "list", "--group", "创新部", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "RANGE_REQUIRED")
+
     def test_log_dedupe_skips_existing(self):
         out = parse_out(run_rmx(["time", "log", "--issue", "1", "--hours", "8",
                                  "--spent-on", "2026-11-10", "--activity", "9",

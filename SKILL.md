@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.8.0"
+  version: "2.9.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -30,6 +30,7 @@ metadata:
 | 改问题 / 改状态 | `RMX issue update 123 --assignee 张三 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
 | 关闭 / 重开 / 指派 / 备注 | `RMX issue close 123 --yes` · `RMX issue reopen 123 --yes` · `RMX issue assign 123 --assignee 张三 --yes` · `RMX issue comment 123 --note "进展" --yes` |
 | 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
+| 查部门/群组耗时 | `RMX time list --group 清源.技术创新部 --spent-on 2026-12-08 --md`（必须带时间范围） |
 | 报工防重复 | `RMX time log --issue 123 --hours 2 --activity 开发 --comment 开发 --dedupe --yes`（同人同日同工时已存在则跳过并回报 existing） |
 | 查 / 记 / 改耗时 | `RMX time list --issue 123 --from 2026-12-01 --to 2026-12-09 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
 | 用我保存的过滤条件 | `RMX query list --md` · `RMX issue list --query 'A1-我被指派的问题' --md` |
@@ -75,6 +76,7 @@ metadata:
 - `--path -` 输出二进制时禁止配 `--jq/--fields`（报 `BINARY_STDOUT_CONFLICT`），先落盘再处理
 - `raw` 默认 200KB 上限：列表按条截断并给 `meta.truncated/total/returned`，dict 超限报 `RESPONSE_TOO_LARGE`；`--max-bytes` 可调，0 不限
 - 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
+- 部门维度：Redmine 没有「部门」字段，部门通常是**群组**。`time list --group <名称|id>` 会取群组成员逐个查同一时间窗再合并去重，`meta` 给 `members/hours_total/group_id`；必须带 `--from/--to` 或 `--spent-on`，否则报 `RANGE_REQUIRED`
 - **本地缓存**（`~/.redmine-suite/cache/`，按服务器分文件）：枚举 1 小时、用户 6 小时、**项目与已存查询 24 小时**。名称解析先查缓存，解析不到会自动刷新一次再试；`--refresh` 全局强制重取（`rmx --refresh issue list ...`）；`project update` 成功后项目缓存立即失效
 - 缓存只影响「名称 → id」这一步，实际读写永远打服务器；怕拿到过期名单就加 `--refresh`
 - `-o json|table|compact` 统一格式开关（`table` 即 `--md`）；`-o csv` 不支持，用 `-o json --jq '...|@csv'`

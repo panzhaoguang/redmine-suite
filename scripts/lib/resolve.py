@@ -28,7 +28,7 @@ _MEM: dict[str, tuple[float, list]] = {}
 
 # 每类数据的缓存寿命：枚举偶尔会被管理员改（只加不删），项目/查询几乎不动。
 TTLS = {"tracker": 3600, "status": 3600, "priority": 3600, "activity": 3600,
-        "project": 86400, "query": 86400, "user": 21600}
+        "project": 86400, "query": 86400, "group": 86400, "user": 21600}
 TTL = 3600          # 兼容旧引用
 _FORCE = False      # 全局 --refresh
 
@@ -282,3 +282,36 @@ def resolve_query(client, value, project_id=None):
         if e.code != "UNKNOWN_NAME":
             raise
         return _pick("查询", s, query_items(client, project_id, refresh=True))
+
+
+def group_items(client, refresh: bool = False) -> list:
+    """群组列表缓存（部门通常就是群组）。"""
+    def fetch():
+        data = client.get("/groups.json") or {}
+        return [{"id": g.get("id"), "name": g.get("name")}
+                for g in (data.get("groups") or [])]
+    return _cached(client, "group", fetch, refresh)
+
+
+def resolve_group(client, value):
+    """群组/部门名称 → id。"""
+    if value in (None, ""):
+        return None
+    s = str(value).strip()
+    if s.isdigit():
+        return int(s)
+    try:
+        return _pick("群组", s, group_items(client))
+    except RedmineError as e:
+        if e.code != "UNKNOWN_NAME":
+            raise
+        return _pick("群组", s, group_items(client, refresh=True))
+
+
+def group_members(client, group_id) -> list:
+    """群组成员（id/name）。"""
+    data = client.get(f"/groups/{group_id}.json", {"include": "users"}) or {}
+    users = ((data.get("group") or {}).get("users") or [])
+    return [{"id": u.get("id"),
+             "name": u.get("name") or f"{u.get('lastname', '')}{u.get('firstname', '')}"}
+            for u in users]

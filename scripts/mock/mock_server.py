@@ -95,6 +95,11 @@ MEMBERSHIPS = [
      "roles": [{"id": 4, "name": "Developer", "inherited": True}]},
 ]
 
+GROUPS = [
+    {"id": 1, "name": "创新部",
+     "users": [{"id": 10, "name": "成员0号"}, {"id": 11, "name": "成员1号"}]},
+]
+
 QUERIES = [
     {"id": 1, "name": "A1-我被指派的问题", "is_public": True, "project_id": None},
     {"id": 2, "name": "A2-我报告的问题", "is_public": True, "project_id": None},
@@ -198,6 +203,19 @@ class Handler(BaseHTTPRequestHandler):
             batch = PROJECTS[offset:offset + limit]
             self._send(200, {"projects": batch, "total_count": len(PROJECTS),
                              "offset": offset, "limit": limit})
+        elif path == "/groups.json":
+            self._send(200, {"groups": [{"id": g["id"], "name": g["name"]} for g in GROUPS],
+                             "total_count": len(GROUPS)})
+        elif re.fullmatch(r"/groups/\d+\.json", path):
+            gid = int(path.split("/")[2].split(".")[0])
+            g = next((x for x in GROUPS if x["id"] == gid), None)
+            if not g:
+                self._send(404, {"errors": ["Group not found"]})
+            elif q.get("include") == "users":
+                self._send(200, {"group": {"id": g["id"], "name": g["name"],
+                                           "users": g["users"]}})
+            else:
+                self._send(200, {"group": {"id": g["id"], "name": g["name"]}})
         elif path == "/_state":
             try:
                 self._send(200, json.loads(STATE_FILE.read_text()))
@@ -251,8 +269,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"issue": issue})
         elif path == "/time_entries.json":
             entries = make_time_entries()
-            if q.get("user_id") == "me" or q.get("user_id") == "10":
-                entries = [e for e in entries if e["user"]["id"] == 10]
+            uid = q.get("user_id")
+            if uid == "me":
+                uid = "10"
+            if uid:
+                entries = [e for e in entries if str(e["user"]["id"]) == str(uid)]
             total = len(entries)
             entries = entries[offset:offset + limit]
             self._send(200, {"time_entries": entries, "total_count": total,

@@ -33,6 +33,20 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
+## 按部门/群组查耗时
+
+Redmine 的工时接口只能按人/项目/问题过滤，没有群组维度；CLI 用「取群组成员 → 逐人查 → 合并去重」实现：
+
+```bash
+RMX time list --group 清源.技术创新部 --spent-on 2026-12-08 --md
+RMX time list --group 清源.技术创新部 --from 2026-12-01 --to 2026-12-07 --jq '[.[] | .hours_value] | length'
+```
+
+- 必须带时间范围（`--from/--to` 或 `--spent-on`），否则报 `RANGE_REQUIRED`（避免扫全库）
+- `meta`：`members`（成员数）、`hours_total`（合计工时）、`group_id`、`range`
+- 成员逐个查询，N 个成员 = N 次请求；成员名单来自 `/groups.json` + `/groups/:id.json?include=users`（群组列表缓存 24h）
+- 输出每条带 `user_name`，便于分组统计
+
 ## 本地缓存与刷新
 
 | 数据 | 缓存位置 | 寿命 | 说明 |
