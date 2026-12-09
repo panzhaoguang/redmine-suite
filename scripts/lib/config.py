@@ -39,10 +39,14 @@ VALID_CONFIG_KEYS = {"url", "ca_bundle", "verify_tls", "default_project",
 
 
 def home_dir() -> Path:
-    """运行时数据根目录。"""
+    """运行时数据根目录：环境变量 > 技能目录 .local.env > 平台默认。"""
     env = os.environ.get("REDMINE_SUITE_HOME")
     if env:
         return Path(env).expanduser()
+    from .localenv import configured_home
+    local = configured_home()
+    if local:
+        return Path(local).expanduser()
     if os.name == "nt":
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:

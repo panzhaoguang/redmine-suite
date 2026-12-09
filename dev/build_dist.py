@@ -92,6 +92,8 @@ def main(argv=None) -> int:
         print(f"[dist] SKILL.md 的 version 已同步为 {ver}")
 
     files = collect()
+    leaked = [p for p in files if p.name == ".local.env"]
+    assert not leaked, ".local.env 是本机文件，不能进包"
     missing = [n for n in ("SKILL.md", "_meta.json") if not (SKILL_DIR / n).is_file()]
     if missing:
         print(f"[dist] 缺少必需文件: {missing}", file=sys.stderr)

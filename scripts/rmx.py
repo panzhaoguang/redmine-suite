@@ -25,7 +25,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lib import errors as errmod, jq as jqlib, output, resolve as resolvelib
+from lib import errors as errmod, jq as jqlib, localenv, output, resolve as resolvelib
 from lib.errors import RedmineError
 
 EXIT_USAGE = errmod.EXIT_USAGE
@@ -575,6 +575,11 @@ def _add_issue_fields(p, create: bool):
 
 def main(argv=None) -> int:
     output.ensure_utf8_streams()
+    try:
+        localenv.apply()          # 本机数据目录：.local.env 补进环境变量
+    except RedmineError as e:
+        output.emit_error(e)
+        return e.exit_code
     if argv is None:
         argv = sys.argv[1:]
     parser = build_parser()

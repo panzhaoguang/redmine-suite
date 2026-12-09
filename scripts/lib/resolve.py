@@ -95,7 +95,8 @@ def _ttl(kind: str) -> int:
 
 
 def _home() -> Path:
-    return Path(os.environ.get("REDMINE_SUITE_HOME") or (Path.home() / ".redmine-suite"))
+    from .config import home_dir
+    return home_dir()
 
 
 # 企业级（同一 Redmine 上的所有人看到的一样）；其余都按账号隔离

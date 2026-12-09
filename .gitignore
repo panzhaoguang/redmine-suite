@@ -5,3 +5,4 @@ __pycache__/
 _user_meta.json
 dev/mock/_mock_state.json
 .DS_Store
+.local.env

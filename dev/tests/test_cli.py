@@ -850,6 +850,62 @@ class TestProject(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class TestLocalEnv(unittest.TestCase):
+    """本机数据目录：.local.env 的生成/读取/优先级。"""
+
+    def _py(self, code, env):
+        base = {k: v for k, v in os.environ.items() if k != "REDMINE_SUITE_HOME"}
+        base.update(env)
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=base,
+                           cwd=str(ROOT))
+        return p
+
+    def test_generates_default_when_missing(self):
+        d = tempfile.mkdtemp(prefix="rmx-localenv-")
+        f = Path(d) / ".local.env"
+        code = ("import sys;sys.path.insert(0,'scripts');"
+                "from lib import localenv;localenv.ensure();print(localenv.env_path())")
+        out = self._py(code, {"REDMINE_LOCAL_ENV": str(f), "HOME": d})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(f.exists(), "首次运行应生成 .local.env")
+        text = f.read_text(encoding="utf-8")
+        self.assertIn("REDMINE_SUITE_HOME=", text)
+        self.assertIn(d, text)          # 默认值随 HOME 变
+        self.assertNotIn("~", text)     # 写绝对值，不写字面 ~
+
+    def test_file_value_used_by_home_dir(self):
+        d = tempfile.mkdtemp(prefix="rmx-localenv-")
+        f = Path(d) / ".local.env"
+        f.write_text("# 本机\nREDMINE_SUITE_HOME='/tmp/rmx-data-x'\n", encoding="utf-8")
+        code = ("import sys;sys.path.insert(0,'scripts');"
+                "from lib import config;print(config.home_dir())")
+        out = self._py(code, {"REDMINE_LOCAL_ENV": str(f)})
+        self.assertEqual(out.stdout.strip(), "/tmp/rmx-data-x")
+
+    def test_env_var_beats_file(self):
+        d = tempfile.mkdtemp(prefix="rmx-localenv-")
+        f = Path(d) / ".local.env"
+        f.write_text("REDMINE_SUITE_HOME=/tmp/from-file\n", encoding="utf-8")
+        code = ("import sys;sys.path.insert(0,'scripts');"
+                "from lib import config;print(config.home_dir())")
+        out = self._py(code, {"REDMINE_LOCAL_ENV": str(f), "REDMINE_SUITE_HOME": "/tmp/from-env"})
+        self.assertEqual(out.stdout.strip(), "/tmp/from-env")
+
+    def test_unwritable_home_reports_clearly(self):
+        d = tempfile.mkdtemp(prefix="rmx-localenv-")
+        blocker = Path(d) / "blocker"
+        blocker.write_text("x", encoding="utf-8")          # 占位，让它不能当目录用
+        f = Path(d) / ".local.env"
+        f.write_text(f"REDMINE_SUITE_HOME={blocker}/sub\n", encoding="utf-8")
+        code = ("import sys;sys.path.insert(0,'scripts');from lib import localenv;"
+                "from lib.errors import RedmineError\n"
+                "try:\n    localenv.apply()\nexcept RedmineError as e:\n"
+                "    print(e.code, e.exit_code)")
+        out = self._py(code, {"REDMINE_LOCAL_ENV": str(f)})
+        self.assertIn("HOME_UNWRITABLE", out.stdout)
+        self.assertNotIn("Traceback", out.stderr)
+
+
 class TestIssueRead(unittest.TestCase):
     def test_create_resolves_assignee_name(self):
         """--assignee 传姓名要先解析成 id，不能把中文名当 id 发给服务端。"""

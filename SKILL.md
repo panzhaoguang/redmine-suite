@@ -1,6 +1,6 @@
 ---
 name: redmine-suite
-version: 2.28.0
+version: 2.29.0
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 # Redmine Suite
@@ -18,6 +18,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 目标版本：Redmine **6.x 实测**；5.x 的 `queries`/部分集合接口未验证，4.x 未验证
 - 权限：管理员可用全部功能；普通账号少了「用户名单」与部分成员接口，`resolve user` 会自动退回项目成员
 - 运行时目录默认 `~/.redmine-suite`（Windows 为 `%LOCALAPPDATA%\redmine-suite`），只读环境用 `REDMINE_SUITE_HOME` 指到可写目录
+- **本机数据目录**：技能目录下的 `.local.env` 记录 `REDMINE_SUITE_HOME`（首次运行自动生成，可直接改；不提交、不打包）。优先级 `环境变量 > .local.env > 平台默认`；换机器或把数据放别处只改这一行，不用每次带环境变量
 - **配置文件只有两个**：`config.json`（`profiles.<身份>` 存 url/TLS/证书路径/时区/中文名，`sites.<企业>` 存企业中文名与备注，可手写）与 `secrets.dat`（API Key）。企业信息改 `config update --site-name/--site-note`，换实例就是另一份
 - **身份解析顺序**：`--profile` > `REDMINE_PROFILE` > `config.json` 的 `default_profile` > 唯一身份 > `default`。默认身份落盘在 `config.json`（`rmx config default <名字>` 设置，`rmx config default` 查看），程序启动就能读到，**平时不用每条命令都带 `--profile`**。**agent 在会话内切人只改环境变量**：`export REDMINE_PROFILE=<login>`（单条命令前加 `REDMINE_PROFILE=<login> RMX ...` 同样有效），优先级高于落盘默认；**不要为了切人去改 `config.json` 的 `default_profile`**（那是全局默认，会影响所有调用方），除非用户明确要求改默认。目录两级：`~/.redmine-suite/sites/<企业>/users/<login>/`——企业（一个 Redmine 网址）共用证书与实例枚举，用户之间凭据/账号级缓存/个人规则/审计各自独立；旧布局首次运行自动迁移，原件改名 `*.pre-2.19.bak` 保留
 - 落地自检：`RMX doctor` 逐项报 python / config / credential / dns / tls / client_cert / openssl / rules / profile / timezone / auth / permission / api_enabled / version / clock / proxy（0 fail 才算通）
