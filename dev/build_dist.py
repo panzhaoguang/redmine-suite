@@ -75,7 +75,8 @@ def main(argv=None) -> int:
         print(f"[dist] 缺少必需文件: {missing}", file=sys.stderr)
         return 2
     if not any(p.name.startswith("LICENSE") for p in files):
-        print("[dist] 警告: 未包含 LICENSE，公开发布前需补齐", file=sys.stderr)
+        # 内部自用不设许可证；对外分发前需补齐（AI 提示，非阻断）
+        print("[dist] 提示: 内部使用可不带 LICENSE；若对外发布需补", file=sys.stderr)
 
     ver = version()
     out_dir = Path(a.out).expanduser().resolve()
