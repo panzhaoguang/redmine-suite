@@ -495,11 +495,12 @@ def cmd_rules(args) -> int:
                     "hint": "未配置，跳过本地预校验；需要本实例规则执行 rmx rules init"},
              {"warnings": ["rules.json 不存在：不做本地必填校验"]})
         return EXIT_OK
+    _c = None
     try:
         _c, _cfg = make_client(args)
-        prof = profilelib.status(_c)
     except Exception:
-        prof = profilelib.status(None)
+        pass
+    prof = profilelib.status(_c)
     active = info["active"]
     data = {"configured": True, **info, "profile": prof}
     warnings = []
@@ -508,6 +509,20 @@ def cmd_rules(args) -> int:
                         f"{prof.get('agent_ttl_days')} 天），执行 rmx profile refresh")
     if not prof.get("configured"):
         warnings.append("企业信息缓存不全，执行 rmx profile refresh")
+    # 规则里的状态/跟踪器/字段 id 与缓存对一遍，避免管理员改名后规则静默失效
+    try:
+        if _c is None:
+            _c, _cg = make_client(args)
+        _issues = ruleslib.validate_against_cache(
+            active,
+            resolvelib.enum_items(_c, "status"),
+            resolvelib.enum_items(_c, "tracker"),
+            resolvelib.enum_items(_c, "custom_field"))
+    except Exception:
+        _issues = []
+    for it in _issues:
+        warnings.append(it["message"])
+    data["rule_issues"] = _issues
     labels = (active or {}).get("labels") or {}
     rows = []
     for key in ((active.get("time_log") or {}).get("require") or []):

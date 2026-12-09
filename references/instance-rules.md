@@ -174,6 +174,7 @@ RMX cache status --md     # 「Agent 可读」列会显示 14天内可用 / 过�
 - `require` 里可写：`issue`、`activity`、`comment`、`hours`、`assigned_to`、`start_date`、`due_date`、`custom_field:<id>`
 - `transitions` 的键是**状态名称**（与 `rmx meta statuses` 一致），值是该状态的必填项
 - `labels` 只影响报错文案，可随意改
+- `rules show` 会把规则引用的状态名 / 跟踪器名 / 自定义字段 id 与缓存对一遍：管理员改名或删字段后，规则会静默不命中，这里会直接点名（`unknown_status` / `unknown_tracker` / `unknown_field`）
 - **只删企业层 `rules.json`、且没有个人层** 即关闭本地预校验（回到「发出去让服务端拒」的老行为）
 
 ## 换到别的 Redmine 怎么摸清规则

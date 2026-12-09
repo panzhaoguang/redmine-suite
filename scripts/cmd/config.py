@@ -682,8 +682,19 @@ def cmd_doctor(args) -> int:
             tr = list((rl.get("transitions") or {}).keys())
             layers = rl.get("_layers") or {}
             tag = "企业层" + ("+个人层" if layers.get("personal") else "")
-            add("rules", "pass",
-                f"已配置（{tag}）：工时必填 {','.join(tl) or '无'}；流转约束 {','.join(tr) or '无'}")
+            issues = []
+            if client:
+                try:
+                    issues = ruleslib.validate_against_cache(
+                        rl, resolvelib.enum_items(client, "status"),
+                        resolvelib.enum_items(client, "tracker"),
+                        resolvelib.enum_items(client, "custom_field"))
+                except Exception:
+                    issues = []
+            add("rules", "warn" if issues else "pass",
+                f"已配置（{tag}）：工时必填 {','.join(tl) or '无'}；流转约束 {','.join(tr) or '无'}"
+                + (f"；{len(issues)} 条规则引用的对象已不存在" if issues else ""),
+                "；".join(i["message"] for i in issues[:3]) if issues else None)
 
     # 4c3. 企业自定义信息缓存（rmx 1 小时重取 / Agent 可读 7 天）
     ps = profilelib.status(client)

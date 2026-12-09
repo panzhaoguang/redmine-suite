@@ -200,6 +200,58 @@ def describe() -> dict:
             "origin": origin}
 
 
+KNOWN_FIELDS = {"issue", "activity", "comment", "hours",
+                "assigned_to", "start_date", "due_date"}
+
+
+def validate_against_cache(rules: dict | None, statuses: list, trackers: list,
+                           fields: list) -> list[dict]:
+    """规则里的状态名 / 跟踪器名 / 字段 id 是否还在实例里存在。
+
+    rules.json 只写名字和 id，真正的对象在 cache 里；管理员改名或删字段后，
+    规则会「静默不命中」——这里主动对一遍，早发现。
+    """
+    if not rules:
+        return []
+    out: list[dict] = []
+    status_names = {s.get("name") for s in statuses or []}
+    tracker_names = {t.get("name") for t in trackers or []}
+    field_ids = {int(f.get("id", 0)) for f in fields or []}
+
+    def _check_key(kind: str, key: str, where: str):
+        if key in KNOWN_FIELDS:
+            return
+        if key.startswith("custom_field:"):
+            try:
+                cid = int(key.split(":", 1)[1])
+            except ValueError:
+                out.append({"kind": "bad_field", "where": where, "key": key,
+                            "message": f"{key} 不是合法的 custom_field:<id>"})
+                return
+            if field_ids and cid not in field_ids:
+                out.append({"kind": "unknown_field", "where": where, "key": key,
+                            "message": f"自定义字段 {cid} 在实例里已不存在"})
+            return
+        out.append({"kind": "unknown_field", "where": where, "key": key,
+                    "message": f"未知字段写法 {key}"})
+
+    for key in (rules.get("time_log") or {}).get("require") or []:
+        _check_key("time_log", key, "time_log")
+    for st, rule in (rules.get("transitions") or {}).items():
+        if status_names and st not in status_names:
+            out.append({"kind": "unknown_status", "where": "transitions", "key": st,
+                        "message": f"状态「{st}」在实例里已不存在（改名了？）"})
+        for key in rule.get("require") or []:
+            _check_key("transitions", key, f"transitions.{st}")
+        for tn, trule in (rule.get("trackers") or {}).items():
+            if tn != "*" and tracker_names and tn not in tracker_names:
+                out.append({"kind": "unknown_tracker", "where": f"transitions.{st}",
+                            "key": tn, "message": f"跟踪器「{tn}」在实例里已不存在"})
+            for key in (trule.get("require") or []) + (trule.get("extra_require") or []):
+                _check_key("transitions", key, f"transitions.{st}·{tn}")
+    return out
+
+
 def _label(rules: dict, key: str) -> str:
     return (rules.get("labels") or {}).get(key) or key
 

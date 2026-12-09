@@ -263,6 +263,20 @@ class TestInstanceRules(unittest.TestCase):
         stale = parse_out(run_rmx(["profile", "show", "--json"], env_extra=env))["data"]
         self.assertTrue(stale["stale"])
 
+    def test_rules_checked_against_cache(self):
+        """规则引用的状态/字段若不存在，rules show 会点名（改名后不静默失效）。"""
+        home = tempfile.mkdtemp(prefix="rmx-rulechk-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
+        rp = Path(home) / "rules.json"
+        raw = json.loads(rp.read_text(encoding="utf-8"))
+        raw["transitions"]["不存在的状态"] = {"require": ["custom_field:999"]}
+        rp.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        out = parse_out(run_rmx(["rules", "show", "--json"], env_extra=env))["data"]
+        kinds = {i["kind"] for i in out["rule_issues"]}
+        self.assertIn("unknown_status", kinds)
+        self.assertIn("unknown_field", kinds)
+
     def test_agent_cache_days_configurable(self):
         """Agent 侧阈值可配：config update --agent-cache-days / --clear 恢复默认。"""
         from lib import resolve as resolvelib
