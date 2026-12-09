@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
 from lib import resolve as resolvelib
+from lib import workflow as wflib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name
@@ -59,6 +60,7 @@ def make_client(args) -> tuple[RedmineClient, dict]:
                            hint="首次使用运行: rmx setup（交互式引导）；或 rmx config init / 设置 REDMINE_URL / REDMINE_API_KEY",
                            exit_code=EXIT_AUTH)
     client = RedmineClient(cfg)
+    wflib.set_profile(cfg.get("profile"))   # 工作流观测按身份分文件
     timeout = getattr(args, "timeout", None)
     if timeout:
         client.timeout = timeout
@@ -102,9 +104,11 @@ def audit_call(args, client: RedmineClient | None, method, path, params=None,
                ok=True, t0=None, dry_run=False, status=None):
     dt = int((time.time() - t0) * 1000) if t0 else 0
     key = getattr(client, "api_key", None) if client else os.environ.get("REDMINE_API_KEY")
+    profile = (getattr(client, "profile", None) if client else None) \
+        or getattr(args, "profile", None) or cfglib.resolve_profile()
     audit.log(cmd=args.__dict__.get("rmx_cmd", "unknown"), method=method, path=path,
               params=params, ok=ok, duration_ms=dt, dry_run=dry_run,
-              api_key=key, status=status)
+              api_key=key, status=status, profile=profile)
 def normalize_args(args, client, project_id=None) -> None:
     """把名称类参数就地换成 id：--tracker 任务 / --status 已解决 / --priority 高 /
     --activity 开发 / --assignee 张三 / --version v1.0.0。数字原样通过。

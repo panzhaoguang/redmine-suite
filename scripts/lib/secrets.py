@@ -38,12 +38,13 @@ def backend_name() -> str:
     return "file"
 
 
-def _vault_path() -> Path:
-    return config.home_dir() / config.SECRETS_FILE
+def _vault_path(profile: str = "default") -> Path:
+    """每个身份一个保险箱：<home>/users/<profile>/secrets.dat（迁移前回落旧位置）。"""
+    return config.profile_file(profile, config.SECRETS_FILE)
 
 
-def _read_vault() -> dict:
-    path = _vault_path()
+def _read_vault(profile: str = "default") -> dict:
+    path = _vault_path(profile)
     if not path.exists():
         return {"profiles": {}}
     try:
@@ -52,9 +53,9 @@ def _read_vault() -> dict:
         return {"profiles": {}}
 
 
-def _write_vault(data: dict) -> None:
-    config.ensure_dirs()
-    path = _vault_path()
+def _write_vault(data: dict, profile: str = "default") -> None:
+    config.ensure_layout(profile)
+    path = _vault_path(profile)
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     try:
         os.chmod(path, 0o600)
@@ -161,31 +162,32 @@ def save_credential(profile: str, url: str, api_key: str,
         payload["client_cert_password"] = client_cert_password
     if backend == "dpapi":
         blob = _dpapi_protect(json.dumps(payload).encode("utf-8"))
-        data = _read_vault()
+        data = _read_vault(profile)
         data.setdefault("profiles", {})[profile] = {"alg": _ALG_DPAPI, "blob": blob}
-        _write_vault(data)
+        _write_vault(data, profile)
     elif backend == "keychain":
         # Keychain 存 JSON 串（含 url 和 api_key）
         _keychain_save(profile, json.dumps(payload))
-        data = _read_vault()
+        data = _read_vault(profile)
         data.setdefault("profiles", {})[profile] = {"alg": _ALG_KEYCHAIN}
-        _write_vault(data)
+        _write_vault(data, profile)
     else:  # file 回退
         print("警告: 当前平台无系统凭据库，API Key 将以明文保存在 "
-              f"{_vault_path()}（权限 0600）。建议改用 REDMINE_API_KEY 环境变量。", file=sys.stderr)
-        data = _read_vault()
+              f"{_vault_path(profile)}（权限 0600）。建议改用 REDMINE_API_KEY 环境变量。",
+              file=sys.stderr)
+        data = _read_vault(profile)
         entry = {"alg": _ALG_FILE, "url": url, "api_key": api_key}
         if client_cert_password:
             entry["client_cert_password"] = client_cert_password
         data.setdefault("profiles", {})[profile] = entry
-        _write_vault(data)
+        _write_vault(data, profile)
     return backend
 
 
 def load_credential(profile: str) -> dict | None:
     """返回 {"url":..., "api_key":..., "client_cert_password":...} 或 None。解密失败抛异常。"""
     backend = backend_name()
-    data = _read_vault()
+    data = _read_vault(profile)
     entry = data.get("profiles", {}).get(profile)
     if not entry:
         return None
@@ -199,19 +201,22 @@ def load_credential(profile: str) -> dict | None:
         # 账号换机器后 Keychain 项不存在
         return None
     if entry.get("alg") == _ALG_FILE:
-        return {"url": entry.get("url"), "api_key": entry.get("api_key")}
+        out = {"url": entry.get("url"), "api_key": entry.get("api_key")}
+        if entry.get("client_cert_password"):
+            out["client_cert_password"] = entry["client_cert_password"]
+        return out
     # 密文算法与当前平台不匹配（如 Windows 上存了 Linux 明文后带到 mac）
     raise OSError(f"凭据条目算法 {entry.get('alg')} 与当前平台后端 {backend} 不匹配")
 
 
 def remove_credential(profile: str) -> bool:
     backend = backend_name()
-    data = _read_vault()
+    data = _read_vault(profile)
     profiles = data.get("profiles", {})
     existed = profile in profiles
     if existed:
         del profiles[profile]
-        _write_vault(data)
+        _write_vault(data, profile)
     if backend == "keychain":
         _keychain_delete(profile)
     return existed

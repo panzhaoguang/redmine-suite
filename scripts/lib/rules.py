@@ -8,7 +8,8 @@
 
 两层规则，合并后生效：
   企业层  `<home>/rules.json`           实例的硬约束（管理员/实施时写死）
-  个人层  `<home>/rules.personal.json`  你自己的习惯（可选，覆盖或追加企业层）
+  个人层  `<home>/users/<profile>/rules.personal.json`  你自己的习惯（可选，覆盖或追加企业层）
+          （未迁移的旧文件 `<home>/rules.personal.json` 仍会作为回落读取）
 
 合并口径：
   - `time_log` / `transitions.<状态>`：
@@ -74,9 +75,11 @@ def path() -> Path:
     return cfglib.home_dir() / RULES_FILE
 
 
-def personal_path() -> Path:
+def personal_path(profile: str | None = None) -> Path:
+    """个人规则按身份分文件：不同用户的默认活动/单日上限不该互相影响。"""
     from lib import config as cfglib
-    return cfglib.home_dir() / PERSONAL_FILE
+    prof = cfglib.resolve_profile(profile)
+    return cfglib.profile_file(prof, PERSONAL_FILE)
 
 
 def _read(p: Path, kind: str) -> dict | None:
@@ -163,7 +166,7 @@ def save_personal(force: bool = False) -> tuple[Path, bool]:
     p = personal_path()
     if p.exists() and not force:
         return p, False
-    cfglib.ensure_dirs()
+    cfglib.ensure_layout(cfglib.resolve_profile())
     p.write_text(json.dumps(DEFAULT_PERSONAL, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return p, True
 

@@ -96,11 +96,22 @@ def _home() -> Path:
     return Path(os.environ.get("REDMINE_SUITE_HOME") or (Path.home() / ".redmine-suite"))
 
 
+def _cache_dir_for(client) -> Path:
+    """缓存落在「当前身份」的目录：<home>/users/<profile>/cache/。
+
+    一个 agent 替多人干活时，角色/已存查询/项目/成员都是按账号可见性返回的，
+    混在一个目录里 A 的缓存会被 B 读到。
+    """
+    from . import config as cfglib
+    profile = getattr(client, "profile", None) or cfglib.resolve_profile()
+    d = cfglib.profile_dir(profile) / cfglib.CACHE_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _cache_file(client, kind: str) -> Path:
     slug = (getattr(client, "base_url", "") or "").replace("/", "_").replace(":", "_")
-    d = _home() / "cache"
-    d.mkdir(parents=True, exist_ok=True)
-    return d / f"cache-{slug}-{kind}.json"
+    return _cache_dir_for(client) / f"cache-{slug}-{kind}.json"
 
 
 def _load_cached(client, kind: str) -> list | None:
@@ -430,10 +441,10 @@ def group_members(client, group_id) -> list:
 
 
 def cache_dir(client=None) -> Path:
-    """缓存目录（按服务器分文件，文件名含 host）。"""
-    d = _home() / "cache"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """缓存目录：当前身份的 <home>/users/<profile>/cache/（文件名含 host）。"""
+    if client is not None:
+        return _cache_dir_for(client)
+    return _cache_dir_for(object())
 
 
 def cache_entries(client) -> list:

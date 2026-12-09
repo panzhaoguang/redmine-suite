@@ -30,6 +30,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from lib import num  # noqa: E402
 
 
+def udir(home, *parts):
+    """某个身份（默认 default）的私有目录：<home>/users/default/<parts>。"""
+    return Path(home) / "users" / "default" / Path(*parts) if parts else Path(home) / "users" / "default"
+
+
 def run_rmx(args, env_extra=None, stdin=None):
     env = dict(os.environ)
     env["REDMINE_SUITE_HOME"] = tempfile.mkdtemp(prefix="rmx-test-")
@@ -192,8 +197,8 @@ class TestInstanceRules(unittest.TestCase):
         env = {**online(), "REDMINE_SUITE_HOME": home}
         out = parse_out(run_rmx(["rules", "init", "--offline", "--json"], env_extra=env))["data"]
         self.assertTrue(out["personal_written"])
-        self.assertTrue((Path(home) / "rules.personal.json").is_file())
-        pf = Path(home) / "rules.personal.json"
+        self.assertTrue(udir(home, "rules.personal.json").is_file())
+        pf = udir(home, "rules.personal.json")
         pf.write_text('{"limits": {"daily_hours": 6}}', encoding="utf-8")
         again = parse_out(run_rmx(["rules", "init", "--offline", "--json"], env_extra=env))["data"]
         self.assertFalse(again["personal_written"])
@@ -204,7 +209,7 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-personal-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
-        (Path(home) / "rules.personal.json").write_text(json.dumps({
+        udir(home, "rules.personal.json").write_text(json.dumps({
             "time_log": {"extra_require": ["hours"]},
             "limits": {"daily_hours": 8},
             "transitions": {"进行中": {"require": ["custom_field:2"]}},
@@ -224,7 +229,7 @@ class TestInstanceRules(unittest.TestCase):
         self.assertIn("进行中", rl["transitions"])
         self.assertTrue(rl["_layers"]["personal"])
         # 个人层写 require 则整段替换
-        (Path(home) / "rules.personal.json").write_text(json.dumps({
+        udir(home, "rules.personal.json").write_text(json.dumps({
             "time_log": {"require": ["issue", "comment"]}}), encoding="utf-8")
         os.environ["REDMINE_SUITE_HOME"] = home
         try:
@@ -238,7 +243,7 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-personal2-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
-        (Path(home) / "rules.personal.json").write_text(json.dumps({
+        udir(home, "rules.personal.json").write_text(json.dumps({
             "defaults": {"activity": "开发"}}, ensure_ascii=False), encoding="utf-8")
         p = run_rmx(["time", "log", "--issue", "1", "--hours", "2", "--comment", "联调",
                      "--dry-run", "--json"], env_extra=env)
@@ -258,7 +263,7 @@ class TestInstanceRules(unittest.TestCase):
         self.assertEqual(out["agent_ttl_days"], 7)
         # 数据落在 cache 目录，没有 profile.json 副本
         self.assertFalse((Path(home) / "profile.json").exists())
-        cf = next((Path(home) / "cache").glob("cache-*-custom_field.json"))
+        cf = next(udir(home, "cache").glob("cache-*-custom_field.json"))
         raw = json.loads(cf.read_text(encoding="utf-8"))
         raw["ts"] = int(time.time()) - 8 * 86400
         cf.write_text(json.dumps(raw), encoding="utf-8")
@@ -303,13 +308,13 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-audit-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["meta", "statuses", "--json"], env_extra=env)
-        log_path = Path(home) / "audit.log"
+        log_path = udir(home, "audit.log")
         self.assertTrue(log_path.is_file(), "应先写入一份日志")
         # 灌到刚好超过阈值
         with open(log_path, "a", encoding="utf-8") as f:
             f.write("x" * (5 * 1024 * 1024) + "\n")
         run_rmx(["meta", "trackers", "--json"], env_extra=env)
-        backup = Path(home) / "audit.log.1"
+        backup = udir(home, "audit.log.1")
         self.assertTrue(backup.is_file(), "超限后应轮转出 .1")
         self.assertGreater(backup.stat().st_size, 5 * 1024 * 1024)
         self.assertLess(log_path.stat().st_size, 4096, "轮转后新文件应重新开始")
@@ -354,7 +359,7 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-personal-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
-        (Path(home) / "rules.personal.json").write_text(json.dumps({
+        udir(home, "rules.personal.json").write_text(json.dumps({
             "time_log": {"extra_require": ["hours"]},
             "limits": {"daily_hours": 8},
             "transitions": {"进行中": {"require": ["custom_field:2"]}},
@@ -374,7 +379,7 @@ class TestInstanceRules(unittest.TestCase):
         self.assertIn("进行中", rl["transitions"])
         self.assertTrue(rl["_layers"]["personal"])
         # 个人层写 require 则整段替换
-        (Path(home) / "rules.personal.json").write_text(json.dumps({
+        udir(home, "rules.personal.json").write_text(json.dumps({
             "time_log": {"require": ["issue", "comment"]}}), encoding="utf-8")
         os.environ["REDMINE_SUITE_HOME"] = home
         try:
@@ -388,7 +393,7 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-personal2-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
-        (Path(home) / "rules.personal.json").write_text(json.dumps({
+        udir(home, "rules.personal.json").write_text(json.dumps({
             "defaults": {"activity": "开发"}}, ensure_ascii=False), encoding="utf-8")
         p = run_rmx(["time", "log", "--issue", "1", "--hours", "2", "--comment", "联调",
                      "--dry-run", "--json"], env_extra=env)
@@ -1446,6 +1451,90 @@ class TestBuildVersionSync(unittest.TestCase):
             self.assertIn("name: redmine-suite", head)
             self.assertIn("description:", head)
             self.assertFalse(mod.sync_skill_version(mod.version()))
+
+
+class TestMultiIdentity(unittest.TestCase):
+    """一个 agent 替多人干活：凭据/缓存/个人规则/审计按身份分开存。"""
+
+    def test_data_dirs_are_per_profile(self):
+        home = tempfile.mkdtemp(prefix="rmx-multi-")
+        alice = udir(home, "cache")   # 只是确认辅助函数指向 users/default
+        self.assertEqual(alice, Path(home) / "users" / "default" / "cache")
+        env_a = {**online(), "REDMINE_SUITE_HOME": home}
+        env_b = {**online(), "REDMINE_SUITE_HOME": home}
+        p = run_rmx(["meta", "statuses", "--refresh", "--profile", "alice", "--json"], env_extra=env_a)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = run_rmx(["meta", "statuses", "--refresh", "--profile", "bob", "--json"], env_extra=env_b)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        a_cache = Path(home) / "users" / "alice" / "cache"
+        b_cache = Path(home) / "users" / "bob" / "cache"
+        self.assertTrue(list(a_cache.glob("cache-*-status.json")))
+        self.assertTrue(list(b_cache.glob("cache-*-status.json")))
+        # 两个身份各写自己的审计，且每行带 profile
+        for name in ("alice", "bob"):
+            log = Path(home) / "users" / name / "audit.log"
+            self.assertTrue(log.is_file(), f"{name} 应有独立审计")
+            entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(entry["profile"], name)
+        # 根目录不该再落 cache/audit
+        self.assertFalse((Path(home) / "audit.log").exists())
+
+    def test_legacy_layout_is_migrated_with_backup(self):
+        """2.17.x 的根目录布局 → users/default/，原件改名保留，绝不删。"""
+        home = tempfile.mkdtemp(prefix="rmx-mig-")
+        (Path(home) / "cache").mkdir()
+        (Path(home) / "cache" / "cache-h-status.json").write_text('{"v":2,"ts":1,"items":[]}')
+        (Path(home) / "rules.personal.json").write_text('{"limits":{"daily_hours":6}}')
+        (Path(home) / "certs").mkdir()
+        (Path(home) / "certs" / "client.pem").write_text("PEM")
+        (Path(home) / "config.json").write_text(json.dumps({
+            "profiles": {"default": {"url": BASE,
+                                     "client_cert": str(Path(home) / "certs" / "client.pem")}}}))
+        (Path(home) / "secrets.dat").write_text(json.dumps(
+            {"profiles": {"default": {"alg": "plain-file-v1", "url": BASE,
+                                      "api_key": "legacy-key-1234567890"}}}))
+        (Path(home) / "audit.log").write_text('{"ts":"old","profile":null}\n')
+        env = {"REDMINE_SUITE_HOME": home, "REDMINE_URL": "", "REDMINE_API_KEY": ""}
+        p = run_rmx(["config", "show", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        d = Path(home) / "users" / "default"
+        self.assertTrue((d / "secrets.dat").is_file())
+        self.assertTrue((d / "cache" / "cache-h-status.json").is_file())
+        self.assertTrue((d / "rules.personal.json").is_file())
+        self.assertTrue((d / "audit.log").is_file())
+        # 原件改名保留
+        self.assertTrue((Path(home) / "secrets.dat.pre-2.18.bak").is_file())
+        self.assertFalse((Path(home) / "secrets.dat").exists())
+        self.assertTrue((Path(home) / "users" / ".migration-2.18.json").is_file())
+        # 迁移后仍能读到 Key（末 4 位）
+        self.assertTrue(parse_out(p)["data"]["api_key"].endswith("7890"))
+        # 证书绝对路径必须跟着搬，否则 mTLS 下次直接找不到文件
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["profiles"]["default"]["client_cert"],
+                         str(d / "certs" / "client.pem"))
+        self.assertTrue((Path(home) / "certs.pre-2.18.bak" / "client.pem").is_file())
+
+    def test_client_cert_password_survives_file_backend(self):
+        """file 后端 2.17 丢了 client_cert_password，这里锁住往返。"""
+        home = tempfile.mkdtemp(prefix="rmx-ccp-")
+        old = os.environ.get("REDMINE_SUITE_HOME")
+        os.environ["REDMINE_SUITE_HOME"] = home
+        try:
+            from lib import secrets as seclib
+            seclib.save_credential("default", BASE, "k" * 20,
+                                   client_cert_password="pass-123")
+            cred = seclib.load_credential("default")
+            self.assertEqual(cred["client_cert_password"], "pass-123")
+            self.assertEqual(cred["api_key"], "k" * 20)
+            # 空串 = 显式清除
+            seclib.save_credential("default", BASE, "k" * 20, client_cert_password="")
+            self.assertNotIn("client_cert_password", seclib.load_credential("default"))
+            self.assertTrue((Path(home) / "users" / "default" / "secrets.dat").is_file())
+        finally:
+            if old is None:
+                os.environ.pop("REDMINE_SUITE_HOME", None)
+            else:
+                os.environ["REDMINE_SUITE_HOME"] = old
 
 
 if __name__ == "__main__":

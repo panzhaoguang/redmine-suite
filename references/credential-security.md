@@ -63,3 +63,26 @@ audit.log       审计（0600），超 5MB 自动轮转为 audit.log.1（只留�
 | key 出现在 shell history | stdin 管道输入，不进 argv |
 | key 泄漏到日志/聊天 | mask() + 审计脱敏 |
 | 凭据目录被云盘同步 | Windows 默认 LOCALAPPDATA；REDMINE_SUITE_HOME 可再挪 |
+
+## 多人共用一台机（2.18.0 起）
+
+每个身份一套目录，凭据不混：
+
+```
+~/.redmine-suite/
+  config.json                  ← 所有身份的非敏感配置（profiles.<名字>.url 等）
+  rules.json                   ← 企业规则（实例级，共用）
+  identities.md                ← agent 自己记的「默认身份」，rmx 不读（可选）
+  users/
+    default/secrets.dat        ← 该身份的 Key（0600；Win DPAPI / mac Keychain 加密）
+    default/cache/             ← 该身份的枚举/项目/成员/工作流观测缓存
+    default/certs/             ← 该身份的 mTLS 证书
+    default/rules.personal.json← 该身份的个人规则
+    default/audit.log          ← 该身份的审计（每行带 profile）
+    zhangsan/...
+```
+
+- 升级自 2.17.x：首次运行自动把根目录的 `secrets.dat`/`cache`/`certs`/`rules.personal.json`/`audit.log` **复制**进 `users/default/`，解密验证通过后才把原件改名 `*.pre-2.18.bak` 保留；验证失败会撤回并继续用旧位置，只告警不阻塞
+- Linux/无凭据库时仍是**明文 JSON + 0600**，只是每个身份一个文件；要更强的隔离，用独立 OS 账号或独立 `REDMINE_SUITE_HOME`
+- 换身份不改 Key、不改文件：命令带 `--profile <名字>` 即可；`--as` 是管理员代查，不是换身份
+- 删身份：`RMX config rm --profile <名字>` 只删配置文件与保险箱条目，`users/<名字>/` 里的缓存/审计会留下，需要时手工删

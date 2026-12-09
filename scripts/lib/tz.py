@@ -66,8 +66,11 @@ def client_info() -> dict:
 
 
 def _state_path() -> Path:
+    """时区观测跟着身份走（<home>/users/<profile>/cache/），目录不存在时自建。"""
     from lib import config as cfglib
-    return cfglib.home_dir() / cfglib.CACHE_DIR / TZ_CACHE
+    d = cfglib.profile_dir(cfglib.resolve_profile()) / cfglib.CACHE_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    return d / TZ_CACHE
 
 
 def _read_state() -> dict:

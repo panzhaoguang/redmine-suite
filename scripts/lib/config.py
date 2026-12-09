@@ -7,6 +7,9 @@
   - 可用环境变量 REDMINE_SUITE_HOME 覆盖
 
 三层优先级（高 -> 低）：环境变量 > 保险箱（secrets.dat）> config.json
+
+身份：rmx 不决定「用谁」，只认 --profile / REDMINE_PROFILE，其余一律 default。
+每个身份的私有数据放 `<home>/users/<profile>/`（凭据 / 缓存 / 证书 / 个人规则 / 审计）。
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ SECRETS_FILE = "secrets.dat"
 CERTS_DIR = "certs"
 CACHE_DIR = "cache"
 AUDIT_FILE = "audit.log"
+USERS_DIR = "users"          # 每个 profile 一个子目录：secrets / cache / certs / 个人规则 / 审计
 
 VALID_CONFIG_KEYS = {"url", "ca_bundle", "verify_tls", "default_project",
                      "default_tracker", "default_version", "default_activity",
@@ -42,11 +46,63 @@ def home_dir() -> Path:
 
 
 def ensure_dirs() -> Path:
+    """只管根目录（放 config.json / rules.json / users/）。用户私有目录见 ensure_layout。"""
     root = home_dir()
-    for sub in (CERTS_DIR, CACHE_DIR):
-        (root / sub).mkdir(parents=True, exist_ok=True)
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def users_root() -> Path:
+    return home_dir() / USERS_DIR
+
+
+def profile_dir(profile: str) -> Path:
+    """某个身份的数据目录：<home>/users/<profile>/。"""
+    return users_root() / profile
+
+
+def profile_file(profile: str, name: str) -> Path:
+    """用户私有文件的最终路径。
+
+    迁移前 users/default 还不存在时，回落旧位置（<home>/<name>），
+    保证升级瞬间老用户不因为路径变了而报「未配置」。
+    """
+    per = profile_dir(profile) / name
+    if per.exists():
+        return per
+    legacy = home_dir() / name
+    if profile == "default" and legacy.exists():
+        return legacy
+    return per
+
+
+_MIGRATING = False
+
+
+def ensure_layout(profile: str) -> Path:
+    """准备某个身份的数据目录，并在首次运行时迁移 2.17.x 的旧布局。"""
+    global _MIGRATING
+    d = profile_dir(profile)
+    home_dir().mkdir(parents=True, exist_ok=True)
+    for sub in (CERTS_DIR, CACHE_DIR):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    d.mkdir(parents=True, exist_ok=True)
+    if _MIGRATING:
+        return d
+    try:
+        from . import migrate
+        _MIGRATING = True
+        migrate.maybe_migrate(profile)
+    except Exception as e:      # 迁移失败不挡主流程，但必须让人知道
+        print(f"警告: 数据目录迁移未完成: {e}", file=sys.stderr)
+    finally:
+        _MIGRATING = False
+    return d
+
+
+def resolve_profile(name: str | None = None) -> str:
+    """身份解析：显式 --profile > REDMINE_PROFILE > default。"""
+    return (name or os.environ.get("REDMINE_PROFILE") or "default").strip() or "default"
 
 
 def _load_config_file() -> dict:
@@ -73,6 +129,13 @@ def save_config_file(data: dict) -> None:
 def list_profiles() -> list[str]:
     data = _load_config_file()
     profiles = list(data.get("profiles", {}).keys())
+    # 只在 users/ 下有目录（凭据或缓存）的身份也算已存在
+    try:
+        for d in sorted(users_root().iterdir()):
+            if d.is_dir() and d.name not in profiles:
+                profiles.append(d.name)
+    except OSError:
+        pass
     vault_env = os.environ.get("REDMINE_PROFILE")
     if vault_env and vault_env not in profiles:
         profiles.append(vault_env)
@@ -82,11 +145,13 @@ def list_profiles() -> list[str]:
 def load_profile(name: str | None = None) -> dict:
     """加载某 profile 的合并配置。返回 {url, api_key, ca_bundle, verify_tls, profile, sources}。
 
+    身份解析：--profile > REDMINE_PROFILE > default（不存默认身份，由 agent 决定）。
     优先级：环境变量 > secrets.dat 保险箱 > config.json。
     """
     from . import secrets as sec
 
-    profile = name or os.environ.get("REDMINE_PROFILE") or "default"
+    profile = resolve_profile(name)
+    ensure_layout(profile)
     cfg_file = _load_config_file().get("profiles", {}).get(profile, {})
     sources: dict[str, str] = {}
 

@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """JSONL 审计日志。0600 权限，header 全不落盘，参数先过脱敏。
 
+每个身份一个文件：`<home>/users/<profile>/audit.log`（多人共用一台机时，
+「这条工时是谁提的」必须能从日志直接看出来，不能只记一个 null）。
+
 超过 5MB 自动轮转一份：`audit.log` → `audit.log.1`（覆盖旧的 .1，只留一代）。
 写满再切，避免日志无限增长又不需要复杂的归档策略；要保留更久就把 .1 拷走。
 """
@@ -21,12 +24,14 @@ BACKUP_SUFFIX = ".1"
 
 def log(cmd: str, method: str, path: str, params: dict | None = None,
         status: int | None = None, ok: bool = True, duration_ms: int = 0,
-        dry_run: bool = False, api_key: str | None = None) -> None:
+        dry_run: bool = False, api_key: str | None = None,
+        profile: str | None = None) -> None:
     try:
-        root = config.ensure_dirs()
+        prof = profile or config.resolve_profile()
+        root = config.ensure_layout(prof)
         entry = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "profile": None,
+            "profile": prof,
             "cmd": cmd,
             "method": method,
             "path": path,

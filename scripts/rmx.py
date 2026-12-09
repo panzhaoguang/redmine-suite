@@ -593,6 +593,7 @@ def main(argv=None) -> int:
     args.fields = g.get("--fields")
     args.max_desc = int(g["--max-desc"]) if g.get("--max-desc") else 500
     args.timeout = int(g["--timeout"]) if g.get("--timeout") else None
+    # 身份由调用方（agent）决定：只认 --profile / REDMINE_PROFILE，不替调用方存默认值
     args.profile = g.get("--profile")
     args.as_user = g.get("--as")
     # -o：统一格式开关（table|md / json / compact）

@@ -153,7 +153,7 @@ RMX profile show --full    # 全量明细
 RMX profile refresh        # 立刻重抓状态/类型/优先级/活动/字段/查询/角色
 ```
 
-- 存储：`~/.redmine-suite/cache/cache-<host>-<kind>.json`，不另存副本
+- 存储：`~/.redmine-suite/users/<profile>/cache/cache-<host>-<kind>.json`，不另存副本（按身份分目录）
 - `rmx` 取数 1 小时；Agent 直接 Read 可接受天数默认 7，`config update --agent-cache-days N` 改
 - 项目成员/配置包按项目分文件：`members-<pid>.json` / `proj-<pid>.json`
 
@@ -298,7 +298,7 @@ RMX config update --url https://新地址            # 单项变更；Key 用 --
 echo <KEY> | RMX config update --api-key-stdin   # 只换 Key
 RMX config show --show-source                   # 证据来源；Key 只显末 4 位
 RMX config test                                 # 连通 + 认证
-RMX config profiles                             # 多 profile 列表（--profile 指定）
+RMX config profiles                             # 在册身份列表（所有命令用 --profile 指定）
 RMX doctor                                      # 配置/凭据/TLS/mTLS/认证/权限/版本
 RMX cert from-p12 user.p12 --pass-stdin         # 手动转 PEM
 RMX mtls user.p12 --pass-stdin --yes            # 一步：转 PEM + 挂载 + 验证

@@ -8,7 +8,7 @@ Redmine 的完整工作流矩阵（角色 × 跟踪器 × 状态）**没有 REST
 所以这里不假装有全量配置，只做**观测式记录**：每次流转/查看时把服务端返回的
 allowed_statuses 记下来，按 (tracker_id, 当前状态) 归档，形成本账号实际可走的路径。
 
-文件：`<home>/cache/wf-<host>.json`
+文件：`<home>/users/<profile>/cache/wf-<host>.json`（按身份分开：可去状态本就随角色变）
   {"v":1,"ts":…,"edges":{"6|新建":{"tracker":{"id":6,"name":"任务"},
                                   "from":{"id":1,"name":"新建"},
                                   "to":[{"id":10,"name":"已排期"}],"seen":ts}}}
@@ -26,13 +26,30 @@ SCHEMA = 1
 TTL = 86400        # 观测超过 1 天就视为可能过期（工作流改了会漂）
 
 
+_PROFILE: str | None = None
+
+
+def set_profile(name: str | None) -> None:
+    """由 CLI 在构造客户端时钉住当前身份，避免观测写进别人的目录。"""
+    global _PROFILE
+    _PROFILE = name
+
+
+def profile_name() -> str:
+    from lib import config as cfglib
+    return _PROFILE or cfglib.resolve_profile()
+
+
 def _slug(base_url: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (base_url or "redmine").lower()).strip("-")
 
 
 def path_for(base_url: str) -> Path:
     from lib import config as cfglib
-    return cfglib.home_dir() / cfglib.CACHE_DIR / f"wf-{_slug(base_url)}.json"
+    profile = profile_name()
+    d = cfglib.profile_dir(profile) / cfglib.CACHE_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"wf-{_slug(base_url)}.json"
 
 
 def _read(base_url: str) -> dict:

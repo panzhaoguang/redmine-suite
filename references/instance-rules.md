@@ -77,7 +77,7 @@ RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
 | 层 | 文件 | 谁维护 | 作用 |
 |---|---|---|---|
 | 企业层 | `~/.redmine-suite/rules.json` | 管理员/实施 | 实例硬约束，所有人的基线 |
-| 个人层 | `~/.redmine-suite/rules.personal.json` | 你自己 | 追加或覆盖，**不改企业基线** |
+| 个人层 | `~/.redmine-suite/users/<profile>/rules.personal.json` | 你自己 | 追加或覆盖，**不改企业基线**；按身份分开，多人共用一台机互不影响（旧位置 `~/.redmine-suite/rules.personal.json` 仍会作为回落读取） |
 
 合并口径（`rules show` 的「来源」列会标出来）：
 

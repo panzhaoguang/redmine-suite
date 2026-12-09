@@ -105,7 +105,7 @@ def cmd_config_init(args) -> int:
         "profile": args.profile, "url": prof["url"],
         "credential_backend": backend,
         "verify_tls": verify_tls,
-        "secrets_file": str(cfglib.home_dir() / cfglib.SECRETS_FILE),
+        "secrets_file": str(cfglib.profile_dir(args.profile) / cfglib.SECRETS_FILE),
         "note": "API Key 已加密保存；config show 只显示末 4 位。",
     }
     if key_info["removed_control_chars"]:
@@ -137,6 +137,7 @@ def cmd_config_show(args) -> int:
     masked = ("***" + key[-4:]) if key and len(key) >= 8 else None
     result = {
         "profile": cfg["profile"],
+        "data_dir": str(cfglib.profile_dir(cfg["profile"])),
         "url": cfg.get("url"),
         "api_key": masked,
         "ca_bundle": cfg.get("ca_bundle"),
@@ -179,7 +180,8 @@ def cmd_config_rm(args) -> int:
                 "config_removed": existed_cfg, "credential_removed": existed_vault})
     return EXIT_OK
 def cmd_profiles(args) -> int:
-    emit(args, {"profiles": cfglib.list_profiles(), "current": args.profile or "default"})
+    emit(args, {"profiles": cfglib.list_profiles(),
+                "current": cfglib.resolve_profile(args.profile)})
     return EXIT_OK
 def cmd_config_update(args) -> int:
     """变更已有 profile 的地址 / Key / CA 证书 / TLS 开关，回车保持不变。"""
