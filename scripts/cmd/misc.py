@@ -350,10 +350,12 @@ def cmd_cache(args) -> int:
     # status
     rows = resolvelib.cache_entries(client)
     emit(args, rows, {"dir": str(resolvelib.cache_dir(client))},
-         md=output.md_table(["类型", "说明", "条数", "年龄", "命令TTL", "需同步", "路径"],
-                            [[r["kind"], r["desc"], r["count"] if r["count"] is not None else "-",
+         md=output.md_table(["类型", "条数", "年龄", "rmx 取数", "Agent 可读", "路径"],
+                            [[r["kind"], r["count"] if r["count"] is not None else "-",
                               f"{r['age_s']}s" if r["age_s"] is not None else "-",
-                              f"{r['ttl_s']}s", "是" if r["stale"] else "否", r["path"]]
+                              "需重取" if r["stale"] else "新鲜",
+                              "过期" if r["agent_stale"] else f"{int(r['agent_ttl_s']/86400)}天内可用",
+                              r["path"]]
                              for r in rows], "本地缓存") if args.md else None)
     return EXIT_OK
 def cmd_query_list(args) -> int:
@@ -434,7 +436,7 @@ def cmd_rules(args) -> int:
     if sub == "path":
         emit(args, {"enterprise": str(ruleslib.path()),
                     "personal": str(ruleslib.personal_path()),
-                    "profile": str(profilelib._path())})
+                    "cache_dir": str(profilelib._path())})
         return EXIT_OK
     if sub in ("init", "personal"):
         force = bool(getattr(args, "force", False))
@@ -493,15 +495,19 @@ def cmd_rules(args) -> int:
                     "hint": "未配置，跳过本地预校验；需要本实例规则执行 rmx rules init"},
              {"warnings": ["rules.json 不存在：不做本地必填校验"]})
         return EXIT_OK
-    prof = profilelib.status()
+    try:
+        _c, _cfg = make_client(args)
+        prof = profilelib.status(_c)
+    except Exception:
+        prof = profilelib.status(None)
     active = info["active"]
     data = {"configured": True, **info, "profile": prof}
     warnings = []
     if prof.get("configured") and prof.get("stale"):
-        warnings.append(f"企业信息快照已 {prof.get('age_days')} 天未更新（阈值 {prof['ttl_days']} 天），"
-                        f"执行 rmx profile refresh")
+        warnings.append(f"缓存最旧一份已 {prof.get('oldest_days')} 天（Agent 阈值 "
+                        f"{prof.get('agent_ttl_days')} 天），执行 rmx profile refresh")
     if not prof.get("configured"):
-        warnings.append("企业信息快照未初始化，执行 rmx profile refresh")
+        warnings.append("企业信息缓存不全，执行 rmx profile refresh")
     labels = (active or {}).get("labels") or {}
     rows = []
     for key in ((active.get("time_log") or {}).get("require") or []):
@@ -526,52 +532,56 @@ def cmd_rules(args) -> int:
 
 
 def cmd_profile(args) -> int:
-    """企业自定义信息快照：show / refresh / path。"""
+    """企业自定义信息：show / refresh / path（数据就在 cache 目录，不另存副本）。"""
     sub = getattr(args, "profile_cmd", None) or "show"
     if sub == "path":
-        emit(args, {"path": str(profilelib._path())})
+        emit(args, {"cache_dir": str(profilelib._path())})
         return EXIT_OK
     if sub == "refresh":
         client, _cfg = make_client(args)
         t0 = time.time()
         snap = profilelib.refresh(client)
         audit_call(args, client, "GET", "profile(refresh)", t0=t0)
-        emit(args, {k: v for k, v in snap.items() if k != "path"} | {"path": snap["path"]},
-             {"counts": snap["counts"]},
-             md=output.md_table(["类别", "条数"], [[k, v] for k, v in snap["counts"].items()],
-                                "企业自定义信息") if args.md else None)
+        rows = [[profilelib.LABELS.get(k, k), v] for k, v in (snap.get("counts") or {}).items()]
+        emit(args, snap, {"counts": snap.get("counts")},
+             md=output.md_table(["类别", "条数"], rows, "企业自定义信息（已刷新）") if args.md else None)
         return EXIT_OK
-    # show：默认只给摘要，不带全表（避免灌上下文）
-    st = profilelib.status()
+    client = None
+    try:
+        client, _cfg = make_client(args)
+    except Exception:
+        pass
+    st = profilelib.status(client)
     if not st.get("configured"):
-        emit(args, st, {"warnings": [st["hint"]]})
+        emit(args, st, {"warnings": [st.get("hint") or "缓存不全"]})
         return EXIT_OK
-    data = profilelib.read() or {}
-    detail = bool(getattr(args, "full", False))
-    if detail:
-        emit(args, data, {"stale": st["stale"], "age_days": st["age_days"]},
-             md=output.md_table(["类别", "条数"], [[k, v] for k, v in (data.get("counts") or {}).items()],
-                                "企业自定义信息") if args.md else None)
+    if getattr(args, "full", False):
+        data = profilelib.read(client)
+        rows = [[p["label"], p["count"], f"{p['age_days']} 天" if p["age_days"] is not None else "-"]
+                for p in data["parts"].values()]
+        emit(args, data, {"oldest_days": st["oldest_days"], "stale": st["stale"]},
+             md=output.md_table(["类别", "条数", "年龄"], rows, "企业自定义信息（全量）")
+             if args.md else None)
         return EXIT_OK
-    brief = {
-        "path": str(profilelib._path()), "host": st["host"],
-        "age_days": st["age_days"], "ttl_days": st["ttl_days"], "stale": st["stale"],
-        "counts": st["counts"],
-        "required_custom_fields": st["required_custom_fields"],
-        "hint": "全量用 --full（状态/类型/活动/自定义字段/查询逐条）",
-    }
+    counts_txt = "，".join(f"{profilelib.LABELS.get(k, k)} {v}" for k, v in (st.get("counts") or {}).items())
+    req = "、".join(
+        (f"{c['name']}({c['id']}: "
+         + "/".join(f"{v['value']}={v['label']}" for v in c.get("possible_values") or []) + ")")
+        if c.get("possible_values") else f"{c['name']}({c['id']})"
+        for c in st["required_custom_fields"]) or "无"
+    brief = {"path": st["path"], "counts": st["counts"],
+             "oldest_days": st["oldest_days"], "agent_ttl_days": st["agent_ttl_days"],
+             "command_ttl_min": st["command_ttl_min"], "stale": st["stale"],
+             "required_custom_fields": st["required_custom_fields"],
+             "hint": "全量明细用 --full；rmx 自己按 1 小时重取，Agent 直接 Read 可用 7 天"}
     emit(args, brief, {"stale": st["stale"]},
          md=output.md_table(["项", "值"],
-                            [["路径", brief["path"]], ["站点", brief["host"] or "-"],
-                             ["年龄", f"{brief['age_days']} 天 / 阈值 {brief['ttl_days']} 天"],
+                            [["存储目录", brief["path"]],
+                             ["各类条数", counts_txt],
+                             ["最旧一份", f"{brief['oldest_days']} 天前（Agent 阈值 {brief['agent_ttl_days']} 天）"],
+                             ["rmx 取数阈值", f"{brief['command_ttl_min']} 分钟"],
                              ["过期", "是" if brief["stale"] else "否"],
-                             ["条数", str(brief["counts"])],
-                             ["必填自定义字段",
-                              "、".join(
-                                  f"{c['name']}({c['id']}: "
-                                  + "/".join(f"{v['value']}={v['label']}" for v in c.get("possible_values") or [])
-                                  + ")" if c.get("possible_values") else f"{c['name']}({c['id']})"
-                                  for c in brief["required_custom_fields"]) or "无"]],
+                             ["必填自定义字段", req]],
                             "企业自定义信息") if args.md else None)
     return EXIT_OK
 

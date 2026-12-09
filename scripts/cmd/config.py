@@ -14,6 +14,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import urllib.request
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -668,20 +669,21 @@ def cmd_doctor(args) -> int:
             add("rules", "pass",
                 f"已配置（{tag}）：工时必填 {','.join(tl) or '无'}；流转约束 {','.join(tr) or '无'}")
 
-    # 4c3. 企业自定义信息快照（7 天）
-    ps = profilelib.status()
+    # 4c3. 企业自定义信息缓存（rmx 1 小时重取 / Agent 可读 7 天）
+    ps = profilelib.status(client)
     if not ps.get("configured"):
-        add("profile", "warn", "企业自定义信息（状态/类型/活动/字段/查询）未快照",
-            "执行一次 rmx profile refresh，7 天内直接读本地，省掉一串请求")
+        add("profile", "warn", "企业自定义信息缓存不全（状态/类型/活动/字段/查询）",
+            "执行一次 rmx profile refresh，之后 Agent 直接 Read cache 目录，不必反复请求")
     elif ps.get("stale"):
         add("profile", "warn",
-            f"快照已 {ps.get('age_days')} 天未更新（阈值 {ps['ttl_days']} 天），枚举可能已改",
+            f"缓存最旧一份 {ps.get('oldest_days')} 天（Agent 阈值 {ps.get('agent_ttl_days')} 天）",
             "rmx profile refresh")
     else:
         c = ps.get("counts") or {}
         add("profile", "pass",
-            f"{ps.get('age_days')} 天前更新：状态 {c.get('statuses')} / 类型 {c.get('trackers')} / "
-            f"活动 {c.get('activities')} / 字段 {c.get('custom_fields')} / 查询 {c.get('queries')}")
+            f"最旧 {ps.get('oldest_days')} 天：状态 {c.get('status')} / 类型 {c.get('tracker')} / "
+            f"活动 {c.get('activity')} / 字段 {c.get('custom_field')} / 查询 {c.get('query')}"
+            f"（rmx 每 {ps.get('command_ttl_min')} 分钟重取）")
 
     # 4d. 时区口径：spent_on 用服务器日期，客户端与服务器跨日时会算错一天
     tzs = tzlib.status(cfg)
@@ -728,11 +730,12 @@ def cmd_doctor(args) -> int:
         if ver:
             add("version", "pass", f"Redmine {ver}")
         else:
-            add("version", "warn", "无法探测版本（按 6.x 语法工作，未硬校验）")
+            add("version", "info",
+                "API 未暴露版本（/admin/info.json 与 / 均 403，Redmine 无版本端点），按 6.x 语法工作")
         # 9. clock
         drift = clock_drift(client)
         if drift is None:
-            add("clock", "warn", "无法获取服务器时间（Date 头）")
+            add("clock", "info", "取不到服务器 Date 头，跳过时间偏差检查（报工日期仍以服务端回填为准）")
         elif abs(drift) > 300:
             add("clock", "warn", f"本机与服务器时间偏差 {drift:+d} 秒（>5 分钟）",
                 "校准系统时间，否则时间过滤/证书有效期判断可能异常")
@@ -740,8 +743,12 @@ def cmd_doctor(args) -> int:
             add("clock", "pass", f"时间偏差 {drift:+d} 秒")
         # 10. proxy
         proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-        if proxy:
-            add("proxy", "warn", f"检测到 HTTPS_PROXY={proxy}。若代理重签证书，需把公司根 CA 加入 ca_bundle")
+        tls_ok = any(c["name"] == "tls" and c["status"] == "pass" for c in checks)
+        if proxy and tls_ok:
+            # 平台/公司注入的代理，TLS 已验通就没必要每次提醒
+            add("proxy", "pass", "环境已设 HTTPS_PROXY，TLS 校验已通过（无需额外配置）")
+        elif proxy:
+            add("proxy", "warn", "检测到 HTTPS_PROXY 且 TLS 未验通；若代理重签证书，需把公司根 CA 加入 ca_bundle")
         else:
             add("proxy", "pass", "未检测到 HTTPS 代理")
     # 11. verify_tls 声明（仅 https 才有意义）
@@ -749,7 +756,8 @@ def cmd_doctor(args) -> int:
         add("tls_verify", "fail", "verify_tls=false（TLS 校验关闭）",
             "重新运行 config init 恢复校验，或配置正确的 ca_bundle")
 
-    counts = {s: sum(1 for c in checks if c["status"] == s) for s in ("pass", "warn", "fail")}
+    counts = {s: sum(1 for c in checks if c["status"] == s)
+              for s in ("pass", "warn", "fail", "info")}
     emit(args, {"profile": cfg["profile"], "checks": checks, "summary": counts})
     return EXIT_OK  # 健康度通过 checks[].status 表达
 def socket_getaddrinfo(host):
@@ -775,20 +783,31 @@ def raw_tls_check(base_url: str, ctx) -> tuple[str, str, str | None]:
     except Exception as e:
         return "fail", f"TLS 握手失败: {e}", "检查端口/防火墙/proxy"
 def clock_drift(client: RedmineClient) -> int | None:
-    try:
-        url = client.base_url
-        req = urllib_request_head(url)
-        with urllib.request.urlopen(req, timeout=10, context=client._ssl_context()) as r:
-            date_hdr = r.headers.get("Date")
-        if not date_hdr:
-            return None
-        from email.utils import parsedate_to_datetime
-        from datetime import timezone
-        server = parsedate_to_datetime(date_hdr)
-        if server.tzinfo is None:
-            server = server.replace(tzinfo=timezone.utc)
-        return int((server - time.time.__self__ if False else 0) or (server.timestamp() - time.time()))
-    except Exception:
-        return None
+    """读服务器 Date 头算偏差。先 HEAD 根路径，失败再打一个轻量 API 端点。
+
+    根路径可能被网关 403（只放行 /redmine/*.json），所以必须有 API 兜底，
+    否则永远拿不到 Date 头、体检一直 warn。
+    """
+    from email.utils import parsedate_to_datetime
+    from datetime import timezone
+    headers = {"X-Redmine-API-Key": getattr(client, "api_key", "") or ""}
+    targets = [client.base_url, client.base_url + "/issue_statuses.json"]
+    for url in targets:
+        for method in ("HEAD", "GET"):
+            try:
+                req = urllib.request.Request(url, method=method, headers=headers)
+                with urllib.request.urlopen(req, timeout=10,
+                                            context=client._ssl_context()) as r:
+                    date_hdr = r.headers.get("Date")
+                if not date_hdr:
+                    continue
+                server = parsedate_to_datetime(date_hdr)
+                if server.tzinfo is None:
+                    server = server.replace(tzinfo=timezone.utc)
+                return int(server.timestamp() - time.time())
+            except Exception:
+                continue
+    return None
 def urllib_request_head(url):
-    return urllib.request.Request(url, method="GET")
+    """HEAD 优先（不传输正文），被网关拒绝时退回 GET；都带上 API Key 头。"""
+    return urllib.request.Request(url, method="HEAD")

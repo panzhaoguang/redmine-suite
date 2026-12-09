@@ -144,16 +144,18 @@ RMX meta workflow --tracker 任务 --md
 - 完整工作流矩阵没有 REST 端点（`/workflows.json` → 403），只能靠 `allowed_statuses` 观测积累
 - 记录在 `cache/wf-<host>.json`，超过 24h 标过期
 
-## 企业自定义信息（profile，7 天）
+## 企业自定义信息（同一份缓存，两个阈值）
 
 ```bash
-RMX profile show --md      # 条数 + 必填自定义字段（含 17=内部/16=外部 这种取值含义）
-RMX profile show --full    # 全量明细，仅在需要逐条比对时用
-RMX profile refresh        # 管理员改过枚举/字段后立即重抓
+RMX cache status --md      # 每类条数/年龄；两列：rmx 是否需重取、Agent 是否还能用
+RMX profile show --md      # 聚合摘要 + 必填自定义字段（17=内部/16=外部 这种）
+RMX profile show --full    # 全量明细
+RMX profile refresh        # 立刻重抓状态/类型/优先级/活动/字段/查询/角色
 ```
 
-- 快照存在 `~/.redmine-suite/profile.json`，`rules init` 时自动生成；超过 7 天 `doctor` 会提醒
-- 枚举/查询的解析缓存也放宽到 7 天；项目/人员名单仍是 1 小时
+- 存储：`~/.redmine-suite/cache/cache-<host>-<kind>.json`，不另存副本
+- `rmx` 取数 1 小时；Agent 直接 Read 可接受到 7 天
+- 项目成员/配置包按项目分文件：`members-<pid>.json` / `proj-<pid>.json`
 
 ## 企业必填规则（rules.json）
 

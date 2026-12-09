@@ -244,23 +244,78 @@ class TestInstanceRules(unittest.TestCase):
         self.assertEqual(parse_out(p)["data"]["payload"]["time_entry"]["activity_id"], 9)
         self.assertTrue(any("个人默认" in w for w in parse_out(p)["meta"]["warnings"]))
 
-    def test_profile_snapshot_and_stale(self):
-        """企业信息快照：抓到条数与必填字段；超 7 天标过期。"""
+    def test_profile_reads_cache_and_stale(self):
+        """企业信息不另存副本：profile 读的就是 cache 目录；超 7 天标过期。"""
         home = tempfile.mkdtemp(prefix="rmx-profile-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         out = parse_out(run_rmx(["profile", "refresh", "--json"], env_extra=env))["data"]
-        self.assertEqual(out["counts"]["custom_fields"], 2)
+        self.assertEqual(out["counts"]["custom_field"], 2)
         self.assertEqual([c["name"] for c in out["required_custom_fields"]], ["来源"])
-        show = parse_out(run_rmx(["profile", "show", "--json"], env_extra=env))["data"]
-        self.assertFalse(show["stale"])
-        self.assertEqual(show["required_custom_fields"][0]["possible_values"][0]["label"], "内部")
-        # 手动把时间调旧 → 过期
-        pf = Path(home) / "profile.json"
-        raw = json.loads(pf.read_text(encoding="utf-8"))
-        raw["fetched_at"] = int(time.time()) - 8 * 86400
-        pf.write_text(json.dumps(raw), encoding="utf-8")
+        self.assertFalse(out["stale"])
+        self.assertEqual(out["command_ttl_min"], 60)
+        self.assertEqual(out["agent_ttl_days"], 7)
+        # 数据落在 cache 目录，没有 profile.json 副本
+        self.assertFalse((Path(home) / "profile.json").exists())
+        cf = next((Path(home) / "cache").glob("cache-*-custom_field.json"))
+        raw = json.loads(cf.read_text(encoding="utf-8"))
+        raw["ts"] = int(time.time()) - 8 * 86400
+        cf.write_text(json.dumps(raw), encoding="utf-8")
         stale = parse_out(run_rmx(["profile", "show", "--json"], env_extra=env))["data"]
         self.assertTrue(stale["stale"])
+
+    def test_cache_ttl_uniform(self):
+        """所有缓存类型同一套阈值：rmx 1 小时，Agent 7 天。"""
+        from lib import resolve as resolvelib
+        self.assertTrue(all(v == 3600 for v in resolvelib.TTLS.values()), resolvelib.TTLS)
+        self.assertEqual(resolvelib.AGENT_TTL, 7 * 86400)
+        self.assertIn("custom_field", resolvelib.KINDS)
+
+    def test_personal_layer_appends_and_overrides(self):
+        """个人层：extra_require 追加，limits 覆盖，require 替换。"""
+        home = tempfile.mkdtemp(prefix="rmx-personal-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
+        (Path(home) / "rules.personal.json").write_text(json.dumps({
+            "time_log": {"extra_require": ["hours"]},
+            "limits": {"daily_hours": 8},
+            "transitions": {"进行中": {"require": ["custom_field:2"]}},
+        }, ensure_ascii=False), encoding="utf-8")
+        from lib import rules as ruleslib
+        old_env = os.environ.get("REDMINE_SUITE_HOME")
+        os.environ["REDMINE_SUITE_HOME"] = home
+        try:
+            rl = ruleslib.load()
+        finally:
+            if old_env is None:
+                os.environ.pop("REDMINE_SUITE_HOME", None)
+            else:
+                os.environ["REDMINE_SUITE_HOME"] = old_env
+        self.assertEqual(rl["time_log"]["require"], ["issue", "activity", "comment", "hours"])
+        self.assertEqual(ruleslib.daily_limit(rl), 8)
+        self.assertIn("进行中", rl["transitions"])
+        self.assertTrue(rl["_layers"]["personal"])
+        # 个人层写 require 则整段替换
+        (Path(home) / "rules.personal.json").write_text(json.dumps({
+            "time_log": {"require": ["issue", "comment"]}}), encoding="utf-8")
+        os.environ["REDMINE_SUITE_HOME"] = home
+        try:
+            rl2 = ruleslib.load()
+        finally:
+            os.environ.pop("REDMINE_SUITE_HOME", None)
+        self.assertEqual(rl2["time_log"]["require"], ["issue", "comment"])
+
+    def test_personal_default_activity_applied(self):
+        """个人层 defaults.activity：不写 --activity 就按默认补，并说明来源。"""
+        home = tempfile.mkdtemp(prefix="rmx-personal2-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
+        (Path(home) / "rules.personal.json").write_text(json.dumps({
+            "defaults": {"activity": "开发"}}, ensure_ascii=False), encoding="utf-8")
+        p = run_rmx(["time", "log", "--issue", "1", "--hours", "2", "--comment", "联调",
+                     "--dry-run", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(parse_out(p)["data"]["payload"]["time_entry"]["activity_id"], 9)
+        self.assertTrue(any("个人默认" in w for w in parse_out(p)["meta"]["warnings"]))
 
     def test_rules_engine_semantics(self):
         """五要素口径：payload 或当前对象有值即算满足。"""

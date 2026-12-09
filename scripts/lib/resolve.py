@@ -5,7 +5,11 @@ Redmine 的 REST 接口只认数字 id，但人（和 Agent）记的是「任务
 这里统一把名称换成 id：数字原样通过，名称做精确 → 忽略大小写 → 唯一子串三级匹配，
 多个候选项直接报错并列出候选，绝不猜。
 
-枚举列表带磁盘缓存（默认 1 小时），避免每次调用都多打一次请求。
+磁盘缓存 + 两个阈值（同一个文件，不是两套数据）：
+  rmx 自己取数：1 小时。命令要「现在」的数据，1h 内命中即可挡掉大量重复请求。
+  Agent 直接 Read：7 天。人看/模型读的是「这台服务器长什么样」，7 天内足够稳。
+
+所以文件一直在 `~/.redmine-suite/cache/` 里，rmx 过期就重取，Agent 不必跟着 1h 节奏刷。
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ KINDS = {
     "status": ("/issue_statuses.json", "issue_statuses"),
     "priority": ("/enumerations/issue_priorities.json", "issue_priorities"),
     "activity": ("/enumerations/time_entry_activities.json", "time_entry_activities"),
+    "custom_field": ("/custom_fields.json", "custom_fields"),
 }
 
 _MEM: dict[str, tuple[float, list]] = {}
@@ -29,15 +34,13 @@ _MEM: dict[str, tuple[float, list]] = {}
 # 缓存文件结构版本：字段变化时 +1，旧文件自动失效，避免读到旧 schema 静默出错
 SCHEMA = 2
 
-# 缓存寿命分两档：
-#   企业自定义信息（枚举/已存查询）7 天 —— 管理员改得不勤，7 天内取用即可；
-#   组织名册（项目/人员/群组/成员/项目配置包）1 小时 —— 人员调动比枚举频繁得多。
-# 超期下次调用自动重取，也可 --refresh 强制；文件仍在磁盘，只是判新鲜度用这个阈值。
-WEEK = 7 * 24 * 3600
-TTLS = {"tracker": WEEK, "status": WEEK, "priority": WEEK, "activity": WEEK,
-        "query": WEEK, "project": 3600, "group": 3600, "user": 3600,
-        "members": 3600, "proj": 3600}
-AGENT_TTL = 3600
+# 两个阈值，对所有类型一致（不按数据类型分档）：
+#   TTL       —— rmx 命令自己取数的门槛：1 小时，过期就重取
+#   AGENT_TTL —— Agent 直接 Read 缓存文件可以接受到多旧：7 天
+TTLS = {k: 3600 for k in ("tracker", "status", "priority", "activity", "custom_field",
+                          "query", "project", "group", "user", "members", "proj")}
+TTL = 3600
+AGENT_TTL = 7 * 24 * 3600
 
 # agent 可以直接 Read 的缓存清单：kind -> 说明
 CACHE_KINDS = {
@@ -51,6 +54,7 @@ CACHE_KINDS = {
     "tracker": "跟踪器枚举",
     "priority": "优先级枚举",
     "activity": "工时活动枚举",
+    "custom_field": "自定义字段（id/名称/是否必填/可选值）",
 }
 TTL = 3600          # 兼容旧引用
 _FORCE = False      # 全局 --refresh
@@ -414,6 +418,8 @@ def cache_entries(client) -> list:
     out = []
     now = time.time()
     for kind, desc in CACHE_KINDS.items():
+        if kind in ("members", "proj"):
+            continue        # 只有按项目分文件的形式，下面单独发现
         path = _cache_file(client, kind)
         item = {"kind": kind, "desc": desc, "path": str(path),
                 "exists": path.exists(), "count": None, "age_s": None,

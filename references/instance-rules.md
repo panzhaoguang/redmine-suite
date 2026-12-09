@@ -113,19 +113,39 @@ RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
 
 删除个人层就回到只用企业规则；**企业层删掉且个人层也没写 = 完全不做本地预校验**。
 
-## 企业自定义信息快照（7 天）
+## 数据存在哪、多久算旧
 
-状态、跟踪器、优先级、活动、自定义字段、已存查询、角色都是「本实例说了算」的数据，第一次初始化时抓成 `~/.redmine-suite/profile.json`，**7 天内直接用**（到期 `rules show` / `doctor` 会提醒，`profile refresh` 立即重抓）。
+所有「这台服务器长什么样」的数据都存在**同一个目录**，纯 JSON，Agent 可以直接 Read：
 
-```bash
-RMX profile show --md          # 摘要：条数 + 必填自定义字段及其取值含义
-RMX profile show --full        # 全量明细（状态/类型/活动/字段/查询逐条）
-RMX profile refresh            # 立即重抓（管理员刚改过枚举时用）
+```
+~/.redmine-suite/cache/cache-<host>-<kind>.json
+  kind = project / query / group / user / status / tracker / priority
+         activity / custom_field / role
+         members-<项目id> / proj-<项目id>（这两类按项目分文件）
+~/.redmine-suite/cache/wf-<host>.json        工作流（观测式，见下节）
+~/.redmine-suite/rules.json                  企业必填规则
+~/.redmine-suite/rules.personal.json         个人规则
 ```
 
-- Agent 判断「该填什么」先看这份快照，别再逐个 `meta` 请求；跨过 7 天才刷新
-- 项目/人员名单变化快，仍按 1 小时缓存（`cache status` 能看出两档 TTL）
-- 角色 `/roles.json` 需要管理员权限，普通账号抓不到就留空，不影响其它项
+**两个阈值，对所有类型一致，不是两套数据：**
+
+| 使用方 | 门限 | 说明 |
+|---|---|---|
+| `rmx` 命令自己取数 | **1 小时** | 命令要「现在」的数据；超过 1h 下次调用自动重取 |
+| Agent 直接 Read 缓存 | **7 天** | 看的是实例配置，7 天内足够稳；不必跟着 1h 节奏刷 |
+
+也就是说：同一份文件，`rmx` 觉得过期了会去重取并原地覆盖，Agent 手里那份最多能用到 7 天。文件永远在磁盘上，不会被删。
+
+```bash
+RMX cache status --md     # 每类的条数 / 年龄 / rmx 是否需重取 / Agent 是否还能用
+RMX profile show --md     # 聚合摘要：各类条数 + 必填自定义字段（含取值含义）
+RMX profile show --full   # 全量明细
+RMX profile refresh       # 立刻把这 7 类重抓一遍（管理员刚改过枚举时用）
+```
+
+- `custom_field` 缓存里有 `is_required`、`field_format`、`possible_values`（含中文 label，如 `17=内部`），判断「该填什么」看它
+- `role` 需要管理员权限，普通账号抓不到就留空，不影响其它项
+- 超过 7 天，`doctor` 与 `rules show` 会提醒一次（只是提醒，不阻断）
 
 ## 怎么改
 
