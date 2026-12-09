@@ -4,5 +4,4 @@ __pycache__/
 *.pem
 _user_meta.json
 dev/mock/_mock_state.json
-dev/tests/fixtures/.rmx-import-state.json
 .DS_Store
