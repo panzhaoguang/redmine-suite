@@ -33,6 +33,22 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
+## 批量报工（一次写完一天）
+
+```bash
+cat day.json
+# [{"issue":10772,"hours":2,"activity":"开发","comment":"开发"},
+#  {"issue":10743,"hours":1,"activity":"测试","spent_on":"2026-12-08"}]
+
+RMX time log --batch day.json --dry-run      # 先看会写成什么
+RMX time log --batch day.json --yes          # 默认查重：已存在同人同日同工时则跳过
+RMX time log --batch day.json --yes --no-dedupe   # 确实要记两条时
+```
+
+- 元素字段：`issue`（必填）、`hours`（必填）、`activity`（名称或 id）、`comment`（≤255）、`spent_on`（默认今天）
+- 单条失败不中断：结果按 `index` 逐条回报，`meta` 给 `written/skipped/failed`；有失败时退出码 6、`BATCH_PARTIAL`
+- 批量默认开启查重（`--dedupe`），单条模式默认关闭
+
 ## 名称 → id：只取需要的
 
 ```bash
@@ -62,12 +78,12 @@ RMX time list --group 清源.技术创新部 --from 2026-12-01 --to 2026-12-07 -
 
 | 数据 | 缓存文件 | 寿命 | 内容 |
 |---|---|---|---|
-| 项目 | `cache-<host>-project.json` | 命令 1d / 文件 7d | id/identifier/name/status/parent（94 条约 13KB） |
-| 已存查询 | `cache-<host>-query.json` | 命令 1d / 文件 7d | id/name/is_public/project_id |
-| 群组/部门 | `cache-<host>-group.json` | 命令 1d / 文件 7d | id/name |
-| 用户 | `cache-<host>-user.json` | 命令 1d / 文件 7d | id/name/login（需管理员，否则 403） |
-| 项目成员 | `cache-<host>-members-<项目id>.json` | 命令 1d / 文件 7d | membership_id/user_id/name/login/type/roles（普通账号即可） |
-| 枚举 | `cache-<host>-{status,tracker,priority,activity}.json` | 7d | id/name |
+| 项目 | `cache-<host>-project.json` | 1h | id/identifier/name/status/parent（94 条约 13KB） |
+| 已存查询 | `cache-<host>-query.json` | 1h | id/name/is_public/project_id |
+| 群组/部门 | `cache-<host>-group.json` | 1h | id/name |
+| 用户 | `cache-<host>-user.json` | 1h | id/name/login（需管理员，否则 403） |
+| 项目成员 | `cache-<host>-members-<项目id>.json` | 1h | membership_id/user_id/name/login/type/roles（普通账号即可） |
+| 枚举 | `cache-<host>-{status,tracker,priority,activity}.json` | 1h | id/name |
 
 文件结构：`{"ts": <unix 时间戳>, "items": [ ... ]}`，可直接 Read。
 
@@ -76,6 +92,7 @@ RMX cache path                      # 缓存目录
 RMX cache status --md               # 条数 / 年龄 / TTL / 是否过期
 RMX cache sync                      # 全部强制刷新
 RMX cache sync --only project,user  # 只刷指定类型
+RMX cache sync --if-stale           # 只刷过期的（定时任务用）
 RMX --refresh issue list ...        # 单次绕过缓存
 ```
 

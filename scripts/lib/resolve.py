@@ -30,12 +30,12 @@ _MEM: dict[str, tuple[float, list]] = {}
 SCHEMA = 2
 
 # 每类数据的缓存寿命：枚举偶尔会被管理员改（只加不删），项目/查询几乎不动。
-# 命令解析用的有效期：枚举很稳（7 天），名单类偏保守（1 天），因为命令往往要求"当前"数据
-TTLS = {"tracker": 604800, "status": 604800, "priority": 604800, "activity": 604800,
-        "project": 86400, "query": 86400, "group": 86400, "user": 86400,
-        "members": 86400}
-# 快照文件本身保留 7 天，供 agent 直接 Read（超出才建议 sync）
-AGENT_TTL = 604800
+# 命令取用缓存统一 1 小时：命令本身就要求"当前"数据，1h 内命中即可挡掉大量重复请求，
+# 超过 1h 下次调用自动重取（不必手动 refresh）。文件仍留在磁盘，但按同一阈值判断新鲜度。
+TTLS = {"tracker": 3600, "status": 3600, "priority": 3600, "activity": 3600,
+        "project": 3600, "query": 3600, "group": 3600, "user": 3600,
+        "members": 3600}
+AGENT_TTL = 3600
 
 # agent 可以直接 Read 的缓存清单：kind -> 说明
 CACHE_KINDS = {
@@ -416,9 +416,13 @@ def cache_entries(client) -> list:
     return out
 
 
-def sync_cache(client, only=None) -> list:
-    """强制刷新缓存文件；only 可限定若干 kind。返回刷新结果。"""
+def sync_cache(client, only=None, if_stale: bool = False) -> list:
+    """刷新缓存文件；only 限定 kind，if_stale 只刷已过期的（自动化用）。"""
     wanted = set(only or CACHE_KINDS)
+    if if_stale:
+        fresh = {e["kind"] for e in cache_entries(client)
+                 if e.get("exists") and e.get("stale") is False}
+        wanted -= fresh
     results = []
     kinds = list(CACHE_KINDS) + [k for k in wanted if k.startswith("members-")]
     for kind in kinds:

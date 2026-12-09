@@ -218,6 +218,42 @@ class TestProject(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertEqual(parse_err(p)["error"]["code"], "RANGE_REQUIRED")
 
+    def test_batch_dry_run(self):
+        import tempfile as _tf
+        f = _tf.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        f.write('[{"issue":1,"hours":2,"activity":"开发","comment":"a"},'
+                '{"issue":2,"hours":1,"activity":"开发","comment":"b"}]')
+        f.close()
+        out = parse_out(run_rmx(["time", "log", "--batch", f.name, "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["count"], 2)
+        self.assertEqual(out["data"]["payloads"][0]["time_entry"]["hours"], 2.0)
+
+    def test_batch_writes(self):
+        import tempfile as _tf
+        f = _tf.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        f.write('[{"issue":1,"hours":2,"activity":"开发","comment":"x"},'
+                '{"issue":1,"hours":3,"activity":"开发","comment":"y"}]')
+        f.close()
+        out = parse_out(run_rmx(["time", "log", "--batch", f.name, "--yes", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["meta"]["written"], 2)
+
+    def test_batch_dedupe_skips(self):
+        import tempfile as _tf
+        f = _tf.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        f.write('[{"issue":1,"hours":8,"spent_on":"2026-11-10","activity":"9"}]')
+        f.close()
+        out = parse_out(run_rmx(["time", "log", "--batch", f.name, "--yes", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["meta"]["skipped"], 1)
+
+    def test_batch_bad_file(self):
+        p = run_rmx(["time", "log", "--batch", "/nonexistent.json", "--json"],
+                    env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "BAD_BATCH")
+
     def test_log_dedupe_skips_existing(self):
         out = parse_out(run_rmx(["time", "log", "--issue", "1", "--hours", "8",
                                  "--spent-on", "2026-11-10", "--activity", "9",

@@ -1629,6 +1629,8 @@ def _time_list_by_group(client, args, params) -> int:
 
 
 def cmd_time_log(args) -> int:
+    if getattr(args, "batch", None):
+        return _time_log_batch(args)
     if not args.hours:
         raise RedmineError("MISSING_HOURS", "time log 需要 --hours", exit_code=EXIT_USAGE)
     if bool(args.issue) == bool(args.project):
@@ -1683,6 +1685,70 @@ def cmd_time_log(args) -> int:
     created = (data or {}).get("time_entry", {})
     emit(args, {"id": created.get("id"), "hours": created.get("hours"),
                 "spent_on": created.get("spent_on")})
+    return EXIT_OK
+
+
+def _time_log_batch(args) -> int:
+    """一次写多条工时（日报通常十几条，逐条跑命令既慢又容易漏）。"""
+    src = args.batch
+    try:
+        raw = sys.stdin.read() if src == "-" else Path(os.path.expanduser(src)).read_text(encoding="utf-8")
+        items = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as e:
+        raise RedmineError("BAD_BATCH", f"批量文件读取/解析失败: {e}",
+                           hint='格式: [{"issue":123,"hours":2,"activity":"开发","comment":"开发"}]',
+                           exit_code=EXIT_USAGE) from None
+    if isinstance(items, dict) and "items" in items:
+        items = items["items"]
+    if not isinstance(items, list) or not items:
+        raise RedmineError("BAD_BATCH", "批量内容必须是非空数组", exit_code=EXIT_USAGE)
+    client, cfg = make_client(args)
+    plan = []
+    for idx, it in enumerate(items):
+        if not isinstance(it, dict) or not it.get("issue") or it.get("hours") in (None, ""):
+            raise RedmineError("BAD_BATCH", f"第 {idx + 1} 条缺少 issue 或 hours",
+                               exit_code=EXIT_USAGE)
+        te = {"issue_id": int(it["issue"]), "hours": float(it["hours"])}
+        if it.get("spent_on"):
+            te["spent_on"] = it["spent_on"]
+        if it.get("activity") not in (None, ""):
+            te["activity_id"] = resolvelib.resolve_enum(client, "activity", it["activity"])
+        if it.get("comment"):
+            if len(str(it["comment"])) > 255:
+                raise RedmineError("COMMENT_TOO_LONG", f"第 {idx + 1} 条 comments 超 255 字符",
+                                   exit_code=EXIT_USAGE)
+            te["comments"] = str(it["comment"])
+        plan.append(te)
+    if args.dry_run:
+        emit(args, {"dry_run": True, "count": len(plan),
+                    "payloads": [{"time_entry": p} for p in plan]})
+        return EXIT_OK
+    confirm_or_exit(args, f"批量报工 {len(plan)} 条")
+    dedupe = args.dedupe if args.dedupe is not None else True   # 批量默认查重
+    results, t0 = [], time.time()
+    for i, te in enumerate(plan):
+        if dedupe:
+            dup = _find_duplicate_time_entry(client, te)
+            if dup:
+                results.append({"index": i, "skipped": True, "existing_id": dup.get("id")})
+                continue
+        try:
+            data = client.request("POST", "/time_entries.json", body={"time_entry": te})
+            created = (data or {}).get("time_entry", {})
+            results.append({"index": i, "id": created.get("id"),
+                            "hours": created.get("hours"),
+                            "spent_on": created.get("spent_on")})
+        except RedmineError as e:
+            results.append({"index": i, "ok": False, "code": e.code, "message": e.message})
+    audit_call(args, client, "POST", "/time_entries.json", t0=t0)
+    failed = [r for r in results if r.get("ok") is False]
+    skipped = [r for r in results if r.get("skipped")]
+    emit(args, results, {"total": len(plan), "written": len(plan) - len(failed) - len(skipped),
+                         "skipped": len(skipped), "failed": len(failed)})
+    if failed:
+        raise RedmineError("BATCH_PARTIAL", f"{len(failed)} 条写入失败",
+                           hint="看 data 里的 code/message；失败的可以修正后单独重试",
+                           exit_code=errmod.EXIT_INVALID)
     return EXIT_OK
 
 
@@ -2094,7 +2160,8 @@ def cmd_cache(args) -> int:
             raise RedmineError("UNKNOWN_CACHE_KIND", f"未知缓存类型: {unknown}",
                                hint=f"可用: {list(resolvelib.CACHE_KINDS)}",
                                exit_code=EXIT_USAGE)
-        results = resolvelib.sync_cache(client, only or None)
+        results = resolvelib.sync_cache(client, only or None,
+                                        if_stale=bool(getattr(args, "if_stale", False)))
         ok = all(r.get("ok") for r in results)
         emit(args, results, {"synced": sum(1 for r in results if r.get("ok")),
                              "failed": sum(1 for r in results if not r.get("ok"))},
@@ -2500,13 +2567,17 @@ def build_parser() -> argparse.ArgumentParser:
     p3 = psub.add_parser("log", help="登记一条耗时（先 --dry-run 预览）")
     p3.add_argument("--issue", type=int)
     p3.add_argument("--project", type=int)
-    p3.add_argument("--hours", type=float, required=True)
+    p3.add_argument("--hours", type=float, help="单条模式必填；用 --batch 时不需要")
     p3.add_argument("--spent-on", dest="spent_on", help="YYYY-MM-DD，默认今天")
     p3.add_argument("--activity", help="活动 id 或名称（开发/测试…；无默认活动时必填）")
     p3.add_argument("--comment", help="≤255 字符")
     p3.add_argument("--user", help="代他人报工：id / login / 姓名 / me（需相应权限）")
-    p3.add_argument("--dedupe", action="store_true",
-                    help="写入前查重：同人同日同工时（同活动/同备注）已存在则跳过，防重试重复记账")
+    p3.add_argument("--batch", help="批量报工：JSON 文件路径或 - 读 stdin（数组，元素含 issue/hours/activity/comment/spent_on）")
+    dg = p3.add_mutually_exclusive_group()
+    dg.add_argument("--dedupe", dest="dedupe", action="store_true", default=None,
+                    help="写入前查重：同人同日同工时（同活动/同备注）已存在则跳过；批量模式默认开启")
+    dg.add_argument("--no-dedupe", dest="dedupe", action="store_false",
+                    help="批量模式也强制写进去（确实要记两条）")
     p3.set_defaults(func=cmd_time_log)
     p4 = psub.add_parser("update", help="修改单条耗时（PUT /time_entries/:id.json，先取原值对比）")
     p4.add_argument("id", type=int)
@@ -2589,7 +2660,9 @@ def build_parser() -> argparse.ArgumentParser:
     c1 = pcasub.add_parser("status", help="各缓存文件的条数、年龄、TTL")
     c1.set_defaults(func=cmd_cache)
     c2 = pcasub.add_parser("sync", help="强制刷新缓存（默认全部）")
-    c2.add_argument("--only", help="只刷指定类型，逗号分隔：project,query,group,user,status,tracker,priority,activity")
+    c2.add_argument("--only", help="只刷指定类型，逗号分隔：project,query,group,user,status,tracker,priority,activity,members-<项目id>")
+    c2.add_argument("--if-stale", dest="if_stale", action="store_true",
+                    help="只刷新已过期（>1h）的缓存，适合脚本定时跑")
     c2.set_defaults(func=cmd_cache)
     c3 = pcasub.add_parser("path", help="打印缓存目录")
     c3.set_defaults(func=cmd_cache)
