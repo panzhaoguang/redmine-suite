@@ -13,6 +13,16 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 
 **范围约定**：只做 Redmine 原生的基础操作（数据读写、维度过滤、批量）。报表汇总、周报日报、部门绩效这类业务加工不在本技能内——需要时由上层业务技能自己组合 `time list --json` 等基础命令完成；Redmine 未提供 REST 端点的特性（如网页端书签）也不做客户端模拟。
 
+**前置条件（换机器/换人先看）**：
+
+- Python **3.8+**，纯标准库无第三方依赖（3.12 实测）；Windows 用 `py -3` 或 `python`，macOS/Linux 用 `python3`
+- 需要能访问 Redmine 的地址；`openssl` 仅在 `cert from-p12` 与 `mtls` 一键配置时需要
+- 目标版本：Redmine **6.x 实测**；5.x 的 `queries`/部分集合接口未验证，4.x 未验证
+- 权限：管理员可用全部功能；普通账号少了「用户名单」与部分成员接口，`resolve user` 会自动退回项目成员
+- 运行时目录默认 `~/.redmine-suite`（Windows 为 `%LOCALAPPDATA%\redmine-suite`），只读环境用 `REDMINE_SUITE_HOME` 指到可写目录
+- 同机多人/多实例用 `--profile <名字>` 隔离凭据，互不可见
+- 落地自检：`RMX doctor` 会逐项报 python / config / credential / dns / tls / client_cert / openssl / auth / permission / api_enabled / version / clock / proxy
+
 本版本保留**基础操作**及全部有原生 REST 端点的操作：认证与证书、项目查询/改基本信息/成员/版本、问题查改建、状态流转、子任务、耗时查记改、枚举、raw 兜底。纯客户端聚合类（报表、日报周报、批量录入、任务树、负载、耗时汇总、常用项目偏好）不包含。
 
 ## 0. 意图直达
@@ -27,11 +37,11 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 | 改问题 / 改状态 | `RMX issue update 123 --assignee 张三 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
 | 关闭 / 重开 / 指派 / 备注 | `RMX issue close 123 --yes` · `RMX issue reopen 123 --yes` · `RMX issue assign 123 --assignee 张三 --yes` · `RMX issue comment 123 --note "进展" --yes` |
 | 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
-| 查部门/群组耗时 | `RMX time list --group 清源.技术创新部 --spent-on 2026-12-08 --md`（必须带时间范围） |
+| 查部门/群组耗时 | `RMX time list --group 产品研发部 --spent-on 2026-12-08 --md`（必须带时间范围） |
 | 批量报工 | `RMX time log --batch day.json --yes`（数组，元素 issue/hours/activity/comment/spent_on；默认查重） |
 | 报工防重复 | `RMX time log --issue 123 --hours 2 --activity 开发 --comment 开发 --dedupe --yes`（同人同日同工时已存在则跳过并回报 existing） |
 | 查 / 记 / 改耗时 | `RMX time list --issue 123 --from 2026-12-01 --to 2026-12-09 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
-| 名称 → id | `RMX resolve project 清华` · `RMX resolve query A0` · `RMX resolve user 王泽皓` |
+| 名称 → id | `RMX resolve project 示例` · `RMX resolve query A0` · `RMX resolve user zhangsan` |
 | 用我保存的过滤条件 | `RMX query list --md` · `RMX issue list --query 'A1-我被指派的问题' --md` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
@@ -46,7 +56,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes，非交互加 `--yes`）→ 审计日志。
 
-**参数写名称就行**：`--project 其他清华工作|vpp-dr`、`--tracker 任务`、`--status 已解决`、`--priority 高`、`--activity 开发`、`--assignee 张三|me`、`--version v1.0.0`。解析不到会报 `UNKNOWN_NAME` 并列出可选值，多义报 `AMBIGUOUS_NAME`，绝不猜。
+**参数写名称就行**：`--project demo-project|vpp-dr`、`--tracker 任务`、`--status 已解决`、`--priority 高`、`--activity 开发`、`--assignee 张三|me`、`--version v1.0.0`。解析不到会报 `UNKNOWN_NAME` 并列出可选值，多义报 `AMBIGUOUS_NAME`，绝不猜。
 
 **默认不拉全量，先问范围**：
 - 查耗时**必须先确认时间范围**（`--from/--to`，或 `--spent-on` 单日；TD 里说“上周/本月”就先换算成日期）。真机上不带范围全量 `time list` 是 5.3 万条、2.6 MB，会直接挤爆上下文。`--limit` 默认 25，`--all` 才是全量并最好配 `--from/--to`。

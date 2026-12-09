@@ -136,6 +136,21 @@ class TestConfigAndAuth(unittest.TestCase):
         out = parse_out(p)
         self.assertIn("checks", out["data"])
 
+    def test_doctor_covers_python_and_openssl(self):
+        """换机器首查项：解释器版本与 openssl 可用性必须出现在体检结果里。"""
+        out = parse_out(run_rmx(["doctor", "--json"], env_extra=online()))
+        names = {c["name"] for c in out["data"]["checks"]}
+        self.assertIn("python", names)
+        self.assertIn("openssl", names)
+
+    def test_gbk_console_does_not_crash(self):
+        """Windows cp936 控制台下输出 emoji/❗ 不得抛 UnicodeEncodeError。"""
+        p = run_rmx(["query", "list", "--json"], env_extra={**online(), "PYTHONIOENCODING": "gbk"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = parse_out(p)
+        self.assertTrue(any("u2757" in repr(q.get("name")) or "\u2757" in (q.get("name") or "")
+                            for q in out["data"]) or out["data"], "应正常返回查询列表")
+
     def test_client_cert_config_layers(self):
         cert = Path(tempfile.mkdtemp()) / "client.pem"
         cert.write_text("-----BEGIN CERTIFICATE-----\nxx\n-----END CERTIFICATE-----\n")

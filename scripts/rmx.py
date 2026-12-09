@@ -502,6 +502,7 @@ def _add_issue_fields(p, create: bool):
 
 
 def main(argv=None) -> int:
+    output.ensure_utf8_streams()
     if argv is None:
         argv = sys.argv[1:]
     parser = build_parser()

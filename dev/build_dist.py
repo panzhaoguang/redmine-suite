@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""打包可分发产物：只含技能运行所需文件，排除仓库与开发资产。
+
+用法:
+  python3 dev/build_dist.py                 # 默认输出到 ~/redmine-suite-dist
+  python3 dev/build_dist.py --out /tmp/pkg  # 指定输出目录
+
+产物结构:
+  redmine-suite-<version>.zip
+    redmine-suite/SKILL.md
+    redmine-suite/_meta.json
+    redmine-suite/LICENSE          （如存在）
+    redmine-suite/scripts/**
+    redmine-suite/references/**
+
+本文件由 AI 生成（2.13.5 上市准备），需人工复核。
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).absolute().parents[1]   # 不用 resolve()：避免落到 /runtime 镜像路径
+NAME = "redmine-suite"
+
+# 只打这些；未列出的（dev/、.git/、缓存、__pycache__）一律不进包
+INCLUDE_DIRS = ("scripts", "references")
+INCLUDE_FILES = ("SKILL.md", "_meta.json", "LICENSE", "LICENSE.txt")
+EXCLUDE_NAMES = {"__pycache__", "_mock_state.json", ".DS_Store", "Thumbs.db"}
+EXCLUDE_SUFFIX = {".pyc", ".pyo"}
+
+
+def version() -> str:
+    meta = SKILL_DIR / "_meta.json"
+    if meta.is_file():
+        return str(json.loads(meta.read_text(encoding="utf-8")).get("version") or "0.0.0")
+    return "0.0.0"
+
+
+def collect() -> list[Path]:
+    files: list[Path] = []
+    for name in INCLUDE_FILES:
+        p = SKILL_DIR / name
+        if p.is_file():
+            files.append(p)
+    for d in INCLUDE_DIRS:
+        base = SKILL_DIR / d
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if not p.is_file():
+                continue
+            if p.name in EXCLUDE_NAMES or p.suffix in EXCLUDE_SUFFIX:
+                continue
+            files.append(p)
+    return files
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="打包 redmine-suite 分发产物")
+    ap.add_argument("--out", default=os.environ.get("REDMINE_DIST_DIR")
+                    or str(Path.home() / "redmine-suite-dist"),
+                    help="输出目录（默认 ~/redmine-suite-dist，可用 REDMINE_DIST_DIR 覆盖）")
+    a = ap.parse_args(argv)
+
+    files = collect()
+    missing = [n for n in ("SKILL.md", "_meta.json") if not (SKILL_DIR / n).is_file()]
+    if missing:
+        print(f"[dist] 缺少必需文件: {missing}", file=sys.stderr)
+        return 2
+    if not any(p.name.startswith("LICENSE") for p in files):
+        print("[dist] 警告: 未包含 LICENSE，公开发布前需补齐", file=sys.stderr)
+
+    ver = version()
+    out_dir = Path(a.out).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / f"{NAME}-{ver}.zip"
+
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in files:
+            arc = f"{NAME}/{p.relative_to(SKILL_DIR).as_posix()}"
+            if p.name == "rmx" or p.suffix == ".sh":
+                # 入口脚本要带可执行位，解压后可直接跑
+                zi = zipfile.ZipInfo(arc)
+                zi.external_attr = (0o755 & 0xFFFF) << 16
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(zi, p.read_bytes())
+            else:
+                z.write(p, arc)
+
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()[:16]
+    total = sum(p.stat().st_size for p in files)
+    print(f"[dist] {target}")
+    print(f"[dist] 文件 {len(files)} 个，源文件合计 {total/1024:.0f} KB，包体 {target.stat().st_size/1024:.0f} KB")
+    print(f"[dist] sha256 前16位 {digest}")
+    with zipfile.ZipFile(target) as z:
+        names = z.namelist()
+    bad = [n for n in names if "/.git/" in n or "/dev/" in n or "__pycache__" in n]
+    if bad:
+        print(f"[dist] 错误: 产物混入排除项 {bad[:3]}", file=sys.stderr)
+        return 3
+    print("[dist] 校验通过：无 .git / dev / __pycache__")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

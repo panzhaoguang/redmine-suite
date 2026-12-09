@@ -17,6 +17,22 @@ import sys
 _HEX40 = re.compile(r"\b[a-f0-9]{40}\b", re.IGNORECASE)
 
 
+def ensure_utf8_streams() -> None:
+    """把 stdout/stderr 切到 UTF-8，避免 Windows cp936 等窄编码下打印 emoji/❗ 崩溃。
+
+    errors="replace" 保证终端不支持目标字符时退化为 ? 而不是抛异常；
+    已经是 UTF-8 的流保持原样，不干扰管道/重定向的字节语义。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", None) or "").lower()
+        if enc.replace("-", "") == "utf8":
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def mask(text: str, key_hint: str | None = None) -> str:
     """脱敏：替换 40 位 hex（Redmine key 特征）与完整 key。"""
     if not text:

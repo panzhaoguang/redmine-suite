@@ -43,11 +43,11 @@ RMX meta statuses                               # statuses/trackers/priorities/a
 ## 名称解析（不必先查 id）
 
 ```bash
-RMX issue create --project 其他清华工作 --subject "x" --tracker 任务 --assignee 张三 --priority 高
+RMX issue create --project demo-project --subject "x" --tracker 任务 --assignee 张三 --priority 高
 RMX issue list --project vpp-dr --tracker 需求 --status 进行中
 RMX time log --issue 123 --hours 2 --activity 开发 --user 张三
 RMX project show 企业门户            # id / identifier / 名称 都行
-RMX config update --default-project 其他清华工作    # 之后可以不写 --project
+RMX config update --default-project demo-project    # 之后可以不写 --project
 ```
 
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
@@ -91,9 +91,9 @@ RMX time log --batch day.json --yes --no-dedupe   # 确实要记两条时
 ## 名称 → id：只取需要的
 
 ```bash
-RMX resolve project 清华          # {"kind":"project","id":160,"name":"其他清华工作"}
+RMX resolve project 示例          # {"kind":"project","id":160,"name":"demo-project"}
 RMX resolve query A0             # {...,"id":65}
-RMX resolve user 王泽皓 --project 160
+RMX resolve user zhangsan --project 160
 RMX resolve group 创新部
 ```
 
@@ -104,8 +104,8 @@ RMX resolve group 创新部
 Redmine 的工时接口只能按人/项目/问题过滤，没有群组维度；CLI 用「取群组成员 → 逐人查 → 合并去重」实现：
 
 ```bash
-RMX time list --group 清源.技术创新部 --spent-on 2026-12-08 --md
-RMX time list --group 清源.技术创新部 --from 2026-12-01 --to 2026-12-07 --jq '[.[] | .hours_value] | length'
+RMX time list --group 产品研发部 --spent-on 2026-12-08 --md
+RMX time list --group 产品研发部 --from 2026-12-01 --to 2026-12-07 --jq '[.[] | .hours_value] | length'
 ```
 
 - 必须带时间范围（`--from/--to` 或 `--spent-on`），否则报 `RANGE_REQUIRED`（避免扫全库）

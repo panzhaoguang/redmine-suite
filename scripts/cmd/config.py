@@ -559,6 +559,17 @@ def cmd_doctor(args) -> int:
         checks.append({"name": name, "status": status, "detail": detail,
                        **({"hint": hint} if hint else {})})
 
+    # 0. 解释器与终端编码（换机器第一现场）
+    ver = sys.version_info
+    min_ok = (ver.major, ver.minor) >= (3, 8)
+    enc = (getattr(sys.stdout, "encoding", "") or "").lower().replace("-", "")
+    add("python",
+        "pass" if (min_ok and enc == "utf8") else ("fail" if not min_ok else "warn"),
+        f"Python {ver.major}.{ver.minor}.{ver.micro}，stdout 编码 {enc or 'unknown'}",
+        None if (min_ok and enc == "utf8") else (
+            f"需要 Python 3.8+（当前 {ver.major}.{ver.minor}）" if not min_ok
+            else "stdout 非 UTF-8，已在输出层自动切 UTF-8（errors=replace）；Windows 建议用 Windows Terminal"))
+
     loaded = cfglib.load_profile(args.profile)
     cfg, sources = loaded["config"], loaded["sources"]
 
@@ -619,6 +630,12 @@ def cmd_doctor(args) -> int:
                     "加密私钥需配置密码: config update --client-cert-pass-stdin")
     else:
         add("client_cert", "warn", "未配置客户端证书（单向 TLS 站点可忽略）")
+
+    # 4c. openssl（仅 p12 转换与 mtls 一键配置需要）
+    exe = shutil.which("openssl")
+    add("openssl", "pass" if exe else "warn",
+        f"openssl={exe}" if exe else "未找到 openssl：p12 转换与 mtls 一键配置不可用，其余功能不受影响",
+        None if exe else "macOS: brew install openssl；Windows: 随 Git for Windows 提供，或装 OpenSSL")
 
     # 5. auth
     if client:
