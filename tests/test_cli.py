@@ -205,6 +205,13 @@ class TestProject(unittest.TestCase):
         self.assertTrue(out["data"])
         self.assertIn("spent_hours", out["data"][0])
 
+    def test_log_dedupe_skips_existing(self):
+        out = parse_out(run_rmx(["time", "log", "--issue", "1", "--hours", "8",
+                                 "--spent-on", "2026-11-10", "--activity", "9",
+                                 "--dedupe", "--yes", "--json"], env_extra=online()))
+        self.assertTrue(out["data"]["skipped"])
+        self.assertEqual(out["data"]["reason"], "ALREADY_LOGGED")
+
     def test_update_dry_run(self):
         out = parse_out(run_rmx(["project", "update", "1", "--name", "新名", "--dry-run",
                                  "--json"], env_extra=online()))
@@ -522,6 +529,34 @@ class TestJqAndFormats(unittest.TestCase):
         p = run_rmx(["issue", "list", "--limit", "3", "--jq", ".[].id"], env_extra=online())
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(len(p.stdout.strip().splitlines()), 3)
+
+    def test_jq_select(self):
+        p = run_rmx(["issue", "list", "--limit", "10", "--jq",
+                     ".[] | select(.id > 0) | .id"], env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(p.stdout.strip().splitlines()), 10)
+
+    def test_jq_alternative(self):
+        p = run_rmx(["issue", "list", "--limit", "3", "--jq",
+                     ".[] | .nope // .id"], env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(p.stdout.strip().splitlines()), 3)
+
+    def test_jq_sort_slice_first(self):
+        out = parse_out(run_rmx(["issue", "list", "--limit", "5", "--jq",
+                                 "sort_by(.id) | first | .id"], env_extra=online()))
+        self.assertIsInstance(out, int)
+
+    def test_jq_array_collect(self):
+        out = parse_out(run_rmx(["issue", "list", "--limit", "3", "--jq",
+                                 "[.[] | .id]"], env_extra=online()))
+        self.assertEqual(len(out), 3)
+
+    def test_jq_bad_expr_fails_before_write(self):
+        p = run_rmx(["issue", "transition", "1", "--to", "已解决",
+                     "--jq", "select(", "--yes"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "JQ_INVALID")
 
     def test_jq_csv_with_summary_fields(self):
         p = run_rmx(["issue", "list", "--limit", "2", "--jq",

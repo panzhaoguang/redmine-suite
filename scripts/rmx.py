@@ -26,7 +26,7 @@ import ssl
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1576,6 +1576,18 @@ def cmd_time_log(args) -> int:
 
     path = "/time_entries.json"
     payload = {"time_entry": te}
+    if getattr(args, "dedupe", False):
+        dup = _find_duplicate_time_entry(client, te)
+        if dup:
+            emit(args, {"skipped": True, "reason": "ALREADY_LOGGED",
+                        "existing": {"id": dup.get("id"), "hours": dup.get("hours"),
+                                     "spent_on": dup.get("spent_on"),
+                                     "comments": dup.get("comments")},
+                        "url": f"{client.base_url}/time_entries/{dup.get('id')}"},
+                 {"warnings": ["已存在同人同日同工时的记录，本次未写入；"
+                               "确实要记两条请去掉 --dedupe"]})
+            audit_call(args, client, "POST", path, ok=True, status="skipped")
+            return EXIT_OK
     if args.dry_run:
         emit(args, {"dry_run": True, "method": "POST", "path": path, "payload": payload})
         audit_call(args, client, "POST", path, ok=True, dry_run=True)
@@ -1589,6 +1601,27 @@ def cmd_time_log(args) -> int:
     emit(args, {"id": created.get("id"), "hours": created.get("hours"),
                 "spent_on": created.get("spent_on")})
     return EXIT_OK
+
+
+def _find_duplicate_time_entry(client, te):
+    """同人 + 同日 + 同工时 +（同活动或同备注）视为重复，用于重试幂等。"""
+    params = {"spent_on": te.get("spent_on") or date.today().isoformat(), "limit": 100}
+    if te.get("issue_id"):
+        params["issue_id"] = te["issue_id"]
+    elif te.get("project_id"):
+        params["project_id"] = te["project_id"]
+    params["user_id"] = te.get("user_id") or "me"
+    data = client.get("/time_entries.json", params) or {}
+    for e in data.get("time_entries", []):
+        if num.parse_hours(e.get("hours")) != te["hours"]:
+            continue
+        if te.get("activity_id") is not None:
+            if (e.get("activity") or {}).get("id") != te["activity_id"]:
+                continue
+        elif (e.get("comments") or "") != (te.get("comments") or ""):
+            continue
+        return e
+    return None
 
 
 def cmd_time_update(args) -> int:
@@ -2295,6 +2328,8 @@ def build_parser() -> argparse.ArgumentParser:
     p3.add_argument("--activity", help="活动 id 或名称（开发/测试…；无默认活动时必填）")
     p3.add_argument("--comment", help="≤255 字符")
     p3.add_argument("--user", help="代他人报工：id / login / 姓名 / me（需相应权限）")
+    p3.add_argument("--dedupe", action="store_true",
+                    help="写入前查重：同人同日同工时（同活动/同备注）已存在则跳过，防重试重复记账")
     p3.set_defaults(func=cmd_time_log)
     p4 = psub.add_parser("update", help="修改单条耗时（PUT /time_entries/:id.json，先取原值对比）")
     p4.add_argument("id", type=int)

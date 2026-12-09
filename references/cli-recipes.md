@@ -45,7 +45,18 @@ RMX issue list --limit 2 -o table                           # 同 --md
 RMX issue list --limit 2 -o compact                         # 单行 JSON
 ```
 
-支持子集：`.a.b`、`.[0]`、`.[]`、`|`、`[a, b]`、`length`、`keys`、`@csv`、`@tsv`。
+支持子集：`.a.b`、`.[0]`、`.[-1]`、`.[0:3]`、`.[]`、`|`、`//`、`select(...)`（== != > >= < <= and or not）、`map(...)`、`sort_by(...)`、`unique_by(...)`、`join(...)`、`first`、`last`、`length`、`keys`、`type`、`[a, b]`、字面量、`@csv`、`@tsv`。
+
+常用写法：
+
+```bash
+RMX issue list --limit 50 --jq '.[] | select(.status == "进行中") | [.id, .subject] | @csv'
+RMX time list --from 2026-12-01 --to 2026-12-09 --jq '[.[] | .hours_value] | length'
+RMX issue list --limit 50 --jq 'sort_by(.updated_on) | last | .id'
+RMX issue show 1 --brief --jq '.due_date // "未设置"'
+```
+
+`//` 是「左值为 null 才取右值」，不是布尔或；管道优先级最低，`a // b | c` 等于 `(a // b) | c`。
 不支持算术/条件/group_by；表达式非法在发请求前报 `JQ_INVALID`（写操作不会执行一半）。
 默认摘要投影里 `status` 已是名称字符串；要 `.status.name` 先加 `--full`。
 

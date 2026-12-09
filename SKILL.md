@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.5.0"
+  version: "2.6.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -28,6 +28,7 @@ metadata:
 | 改问题 / 改状态 | `RMX issue update 123 --assignee 张三 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
 | 关闭 / 重开 / 指派 / 备注 | `RMX issue close 123 --yes` · `RMX issue reopen 123 --yes` · `RMX issue assign 123 --assignee 张三 --yes` · `RMX issue comment 123 --note "进展" --yes` |
 | 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
+| 报工防重复 | `RMX time log --issue 123 --hours 2 --activity 开发 --comment 开发 --dedupe --yes`（同人同日同工时已存在则跳过并回报 existing） |
 | 查 / 记 / 改耗时 | `RMX time list --issue 123 --from 2026-12-01 --to 2026-12-09 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
@@ -65,7 +66,7 @@ metadata:
 ## 2. 输出与判读
 
 - 默认 JSON `{"ok":true,"data":...,"meta":{}}`；错误 `{"ok":false,"error":{code,message,status,hint,errors}}` 走 **stderr**
-- **`--jq` / `-q` 内置过滤（不带外部 jq）**：支持 `.a.b`、`.[0]`、`.[]`、管道 `|`、`[a, b]` 数组构造、`length`、`keys`、`@csv`、`@tsv`。字符串裸输出，其余一行一个紧凑 JSON；表达式非法在发请求前就报 `JQ_INVALID`（写操作不会只做一半）
+- **`--jq` / `-q` 内置过滤（不带外部 jq）**：支持 `.a.b`、`.[0]`、`.[-1]`、`.[0:3]`、`.[]`、管道 `|`、备选 `//`、`select(条件)`（`== != > >= < <= and or not`）、`map()`、`sort_by()`、`unique_by()`、`join()`、`first`/`last`、`[a, b]`、字面量、`length`、`keys`、`type`、`@csv`、`@tsv`。典型：`--jq '.[] | select(.status == "进行中") | [.id, .subject] | @csv'`字符串裸输出，其余一行一个紧凑 JSON；表达式非法在发请求前就报 `JQ_INVALID`（写操作不会只做一半）
 - `--path -` 输出二进制时禁止配 `--jq/--fields`（报 `BINARY_STDOUT_CONFLICT`），先落盘再处理
 - `raw` 默认 200KB 上限：列表按条截断并给 `meta.truncated/total/returned`，dict 超限报 `RESPONSE_TOO_LARGE`；`--max-bytes` 可调，0 不限
 - 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
