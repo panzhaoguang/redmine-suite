@@ -550,6 +550,16 @@ def _ident_txt(args) -> str:
     return f"{prof}（{disp}）" if disp else prof
 
 
+def _site_txt(args) -> str:
+    """企业一行：中文名（slug）；没配中文名就只显示 slug。"""
+    prof = cfglib.resolve_profile(getattr(args, "profile", None))
+    slug = cfglib.site_slug_of(prof)
+    name = cfglib.site_name(prof)
+    if not slug:
+        return "未配置"
+    return f"{name}（{slug}）" if name else slug
+
+
 def cmd_profile(args) -> int:
     """企业自定义信息：show / refresh / path（数据就在 cache 目录，不另存副本）。"""
     sub = getattr(args, "profile_cmd", None) or "show"
@@ -596,6 +606,7 @@ def cmd_profile(args) -> int:
     emit(args, brief, {"stale": st["stale"]},
          md=output.md_table(["项", "值"],
                             [["身份", _ident_txt(args)],
+                             ["企业", _site_txt(args)],
                              ["存储目录", brief["path"]],
                              ["各类条数", counts_txt],
                              ["最旧一份", f"{brief['oldest_days']} 天前（Agent 阈值 {brief['agent_ttl_days']} 天）"],

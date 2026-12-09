@@ -212,6 +212,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="中文名/显示名（只用于输出可读性，如 潘昭光）")
     pu.add_argument("--clear-display-name", dest="clear_display_name",
                     action="store_true", help="清除显示名")
+    pu.add_argument("--site-name", dest="site_name",
+                    help="企业中文名，写进 config.json 的 sites.<企业>（如 太原安泰智能科技）")
+    pu.add_argument("--site-note", dest="site_note",
+                    help="企业备注（同样写 sites.<企业>，可与 --site-name 一起用）")
     pu.add_argument("--clear-server-tz", dest="clear_server_tz", action="store_true",
                     help="清除服务器时区记录（退回本地日期口径）")
     pu.set_defaults(func=cmd_config_update)

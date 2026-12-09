@@ -61,6 +61,42 @@ def sites_root() -> Path:
     return home_dir() / SITES_DIR
 
 
+def site_slug_of(profile: str | None = None) -> str | None:
+    """当前身份所属企业的 slug（由 url 折名）；没配 url 返回 None。"""
+    url = profile_url(profile or resolve_profile())
+    return site_slug(url) if url else None
+
+
+def site_info(slug: str | None) -> dict:
+    """config.json 里 sites.<slug> 的自定义信息（如中文企业名）。"""
+    if not slug:
+        return {}
+    node = (_load_config_file().get("sites") or {}).get(slug)
+    return dict(node) if isinstance(node, dict) else {}
+
+
+def set_site_info(slug: str, **fields) -> dict:
+    """写企业信息；字段传 None 表示删除。未知字段原样保留。"""
+    data = _load_config_file()
+    sites = data.setdefault("sites", {})
+    node = sites.setdefault(slug, {})
+    for k, v in fields.items():
+        if v is None:
+            node.pop(k, None)
+        else:
+            node[k] = v
+    if not node:
+        sites.pop(slug, None)
+    save_config_file(data)
+    return dict(node)
+
+
+def site_name(profile: str | None = None) -> str | None:
+    info = site_info(site_slug_of(profile))
+    name = info.get("name")
+    return name.strip() if isinstance(name, str) and name.strip() else None
+
+
 def site_slug(url: str | None) -> str:
     """把 Redmine 网址折成目录名：https://tsysmart.com:8080/redmine → tsysmart-com-8080-redmine。"""
     raw = (url or "").strip().lower()

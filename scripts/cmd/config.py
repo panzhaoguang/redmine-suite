@@ -137,6 +137,9 @@ def cmd_config_show(args) -> int:
     result = {
         "profile": cfg["profile"],
         "display_name": cfg.get("display_name"),
+        "site": {"slug": cfglib.site_slug_of(cfg["profile"]),
+                 "name": cfglib.site_info(cfglib.site_slug_of(cfg["profile"])).get("name"),
+                 "note": cfglib.site_info(cfglib.site_slug_of(cfg["profile"])).get("note")},
         "data_dir": str(cfglib.profile_dir(cfg["profile"])),
         "url": cfg.get("url"),
         "api_key": masked,
@@ -256,7 +259,8 @@ def cmd_config_update(args) -> int:
         [args.url, args.ca_bundle, args.ca_clear, args.verify_tls is not None, args.api_key_stdin,
          new_cc, new_ck, cc_clear, getattr(args, "client_cert_pass_stdin", False),
          getattr(args, "default_project", None), getattr(args, "clear_default_project", False),
-         getattr(args, "display_name", None), getattr(args, "clear_display_name", False)])
+         getattr(args, "display_name", None), getattr(args, "clear_display_name", False),
+         getattr(args, "site_name", None), getattr(args, "site_note", None)])
     if interactive:
         print(f"== 变更配置（profile: {profile}，直接回车保持不变）==", file=sys.stderr)
         v = input(f"Redmine 地址（当前: {cfg.get('url')}）: ").strip()
@@ -318,6 +322,28 @@ def cmd_config_update(args) -> int:
     elif new_vt is True:
         prof["verify_tls"] = True
         changed["verify_tls"] = True
+    # 企业信息（config.json 的 sites.<slug>，换实例就是另一份）
+    if getattr(args, "site_name", None) is not None or getattr(args, "site_note", None) is not None:
+        slug = cfglib.site_slug_of(profile)
+        if not slug:
+            raise RedmineError("NO_URL", "尚未配置 Redmine 地址，算不出企业目录；先 config init --url",
+                               exit_code=EXIT_USAGE)
+        fields = {}
+        if getattr(args, "site_name", None) is not None:
+            fields["name"] = args.site_name.strip() or None
+        if getattr(args, "site_note", None) is not None:
+            fields["note"] = args.site_note.strip() or None
+        # 直接改本函数手里的 data，别另开一次读改写（否则会被后面的 save 覆盖）
+        sites = data.setdefault("sites", {})
+        node = sites.setdefault(slug, {})
+        for k, v in fields.items():
+            if v is None:
+                node.pop(k, None)
+            else:
+                node[k] = v
+        if not node:
+            sites.pop(slug, None)
+        changed["site"] = {"slug": slug, **node}
     # 显示名（中文名），只影响输出
     if getattr(args, "clear_display_name", False):
         prof.pop("display_name", None)

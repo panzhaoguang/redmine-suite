@@ -1,6 +1,6 @@
 ---
 name: redmine-suite
-version: 2.23.0
+version: 2.23.1
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 # Redmine Suite
@@ -18,6 +18,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 目标版本：Redmine **6.x 实测**；5.x 的 `queries`/部分集合接口未验证，4.x 未验证
 - 权限：管理员可用全部功能；普通账号少了「用户名单」与部分成员接口，`resolve user` 会自动退回项目成员
 - 运行时目录默认 `~/.redmine-suite`（Windows 为 `%LOCALAPPDATA%\redmine-suite`），只读环境用 `REDMINE_SUITE_HOME` 指到可写目录
+- **配置文件只有两个**：`config.json`（`profiles.<身份>` 存 url/TLS/证书路径/时区/中文名，`sites.<企业>` 存企业中文名与备注，可手写）与 `secrets.dat`（API Key）。企业信息改 `config update --site-name/--site-note`，换实例就是另一份
 - **身份由 agent 决定，rmx 只认 `--profile`**（不替调用方记默认身份）。每条命令显式带 `--profile <login>`；只配了一个身份时 rmx 直接用它，配了两个以上不带才回落 `default`。目录两级：`~/.redmine-suite/sites/<企业>/users/<login>/`——企业（一个 Redmine 网址）共用证书与实例枚举，用户之间凭据/账号级缓存/个人规则/审计各自独立；旧布局首次运行自动迁移，原件改名 `*.pre-2.19.bak` 保留
 - 落地自检：`RMX doctor` 逐项报 python / config / credential / dns / tls / client_cert / openssl / rules / profile / timezone / auth / permission / api_enabled / version / clock / proxy（0 fail 才算通）
 
@@ -60,7 +61,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 
 **默认不拉全量，先问范围**：
 - 查耗时**必须先确认时间范围**（`--from/--to`，或 `--spent-on` 单日；TD 里说“上周/本月”就先换算成日期）。真机上不带范围全量 `time list` 是 5.3 万条、2.6 MB，会直接挤爆上下文。`--limit` 默认 25，`--all` 才是全量并最好配 `--from/--to`。
-- `project list` 默认只给 `id/identifier/name/status/parent/updated_on` 且 25 条；要原始对象加 `--full`，要全量加 `--all`。
+- `project list` 默认只给 `id/identifier/name/status/parent/updated_on` 且 25 条；要原始对象加 `--full`，要全量加 `--all`。结果按参数组合缓存 1 小时（`meta.cache.hit` 标明是否命中），Agent 可直接 Read `cache-<host>-projectlist.json`；`--refresh` 强制重取。
 - `issue show / list` 默认摘要（`status/tracker/priority/assigned_to` 是名称字符串，描述截断 500 字），要原始结构或全文加 `--full`。
 - 一律先窄后宽：先 `--limit`/时间窗/jq 取字段，不够再放开；拿不准就问用户要范围，不要默认全量。
 
@@ -94,10 +95,10 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/sites/<企业>/{cache,users/<login>/cache}/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
 - **先读缓存，再查服务（省请求、省上下文）**：名单类数据都在本地，路径分两级——
   - 企业级：`~/.redmine-suite/sites/<企业>/cache/cache-<host>-<kind>.json`，`kind` = `status|tracker|priority|activity|custom_field`
-  - 账号级：`~/.redmine-suite/sites/<企业>/users/<login>/cache/`，`kind` = `query|role|project|user|group|members-<项目id>|proj-<项目id>`、`wf-<host>.json`
+  - 账号级：`~/.redmine-suite/sites/<企业>/users/<login>/cache/`，`kind` = `query|role|project|projectlist|user|group|members-<项目id>|proj-<项目id>`、`wf-<host>.json`
   - 文件结构 `{"v":2,"ts":<unix 秒>,"items":[...]}`。做法固定三步：
     1. 先 `Read` 文件：`v == 2` 且 `now - ts` 在可接受天数内（默认 7 天，`config update --agent-cache-days` 可改）→ **直接用**，回答里注明「取自本地缓存，X 前」；
-    2. 文件不存在、`v` 不是 2、或已超期 → 跑对应命令取一次（结果会自动回写缓存）：枚举用 `meta statuses|trackers|priorities|activities`、自定义字段用 `profile refresh`、已存查询用 `query list`、按名字解析用 `resolve <project|user|group|query> <名称>`、项目配置用 `project info <id>`；
+    2. 文件不存在、`v` 不是 2、或已超期 → 跑对应命令取一次（结果会自动回写缓存）：枚举用 `meta statuses|trackers|priorities|activities`、自定义字段用 `profile refresh`、已存查询用 `query list`、按名字解析用 `resolve <project|user|group|query> <名称>`、项目配置用 `project info <id>`、项目列表用 `project list`（按 `--status/--include/--all/--limit` 组合各存一份，1 小时）；
     3. 拿不准新鲜度：`rmx cache status --md` 看各文件条数与年龄，`rmx cache sync --if-stale` 只刷过期的（没变化就一次请求都不发）。
   - 缓存只用于**读**：写操作前的 `rules show` / `profile show` 仍要跑（它们会把规则与缓存交叉校验）；`secrets.dat`、`audit.log` 不要读；名单只取需要的字段，别把整表贴进回答
 - **本地缓存（一份文件，两种用法）**：状态/跟踪器/优先级/活动/自定义字段在**企业目录** `sites/<企业>/cache/`（同一实例所有人相同，共用一份）；已存查询/角色/项目/人员/成员/工作流观测在该用户的 `sites/<企业>/users/<login>/cache/`（本就随账号可见性变，混放会串）。rmx 自己取数**统一 1 小时**过期；Agent 直接 Read 的可接受天数由 `config update --agent-cache-days`（默认 7）决定，rmx 只报年龄不拦。判断「该填什么」先 `RMX profile show --md`（聚合摘要 + 必填自定义字段及其取值含义）

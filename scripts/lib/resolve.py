@@ -38,7 +38,8 @@ SCHEMA = 2
 #   TTL       —— rmx 命令自己取数的门槛：1 小时，过期就重取
 #   AGENT_TTL —— Agent 直接 Read 缓存文件可以接受到多旧：7 天
 TTLS = {k: 3600 for k in ("tracker", "status", "priority", "activity", "custom_field",
-                          "query", "project", "group", "user", "members", "proj")}
+                          "query", "project", "projectlist", "group", "user",
+                          "members", "proj")}
 TTL = 3600
 AGENT_TTL_DAYS_DEFAULT = 7
 AGENT_TTL = AGENT_TTL_DAYS_DEFAULT * 24 * 3600   # 兼容旧引用（默认值）
@@ -67,6 +68,7 @@ def agent_ttl() -> int:
 
 # agent 可以直接 Read 的缓存清单：kind -> 说明
 CACHE_KINDS = {
+    "projectlist": "项目列表（按参数组合缓存，agent 可直接读）",
     "project": "项目（id/identifier/name/status/parent）",
     "query": "已存查询（id/name/is_public/project_id）",
     "group": "群组/部门（id/name）",

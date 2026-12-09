@@ -55,7 +55,16 @@ def cmd_me(args) -> int:
     })
     return EXIT_OK
 PROJECT_LIST_FIELDS = ["id", "identifier", "name", "status", "parent", "updated_on"]
+PLIST_TTL = 3600
+PLIST_KIND = "projectlist"
+
+
+def _plist_path(client) -> Path:
+    return resolvelib._cache_file(client, PLIST_KIND)
+
+
 def cmd_project_list(args) -> int:
+    """项目列表。结果按「参数组合」缓存 1 小时，Agent 可直接 Read 缓存文件。"""
     client, cfg = make_client(args)
     params = {}
     if args.status:
@@ -63,20 +72,52 @@ def cmd_project_list(args) -> int:
     include = args.include or ""
     if include:
         params["include"] = include
-    t0 = time.time()
-    if getattr(args, "all", False):
-        projects, meta = client.get_all("/projects.json", params)
-    else:
-        # 默认一页：项目少时也够用，项目多时不至于把 100KB 嵌套对象灌进上下文
-        params["limit"] = args.limit or 25
-        data = client.get("/projects.json", params) or {}
-        projects = data.get("projects", [])
-        meta = {"total": data.get("total_count"), "returned": len(projects)}
-    audit_call(args, client, "GET", "/projects.json", params, t0=t0)
+    key = {"status": args.status or None, "include": include,
+           "all": bool(getattr(args, "all", False)), "limit": args.limit or 25}
+    path = _plist_path(client)
+    projects = None
+    meta = None
+    cache_info = {"hit": False, "path": str(path), "ttl_s": PLIST_TTL}
+    if not getattr(args, "refresh", False):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if raw.get("v") == 2 and raw.get("key") == key:
+                age = int(time.time() - (raw.get("ts") or 0))
+                if age <= PLIST_TTL:
+                    projects = raw.get("items") or []
+                    meta = dict(raw.get("meta") or {})
+                    cache_info = {"hit": True, "age_s": age, "path": str(path), "ttl_s": PLIST_TTL}
+        except (OSError, ValueError):
+            pass
+    if projects is None:
+        t0 = time.time()
+        if getattr(args, "all", False):
+            projects, meta = client.get_all("/projects.json", params)
+        else:
+            # 默认一页：项目少时也够用，项目多时不至于把 100KB 嵌套对象灌进上下文
+            params["limit"] = args.limit or 25
+            data = client.get("/projects.json", params) or {}
+            projects = data.get("projects", [])
+            meta = {"total": data.get("total_count"), "returned": len(projects)}
+        audit_call(args, client, "GET", "/projects.json", params, t0=t0)
+        try:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"v": 2, "ts": int(time.time()), "key": key,
+                                       "meta": meta, "items": projects},
+                                      ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        if getattr(args, "all", False):
+            # 列表全量同时喂给按名字解析用的 project 缓存，省一次请求
+            resolvelib._store_cached(client, "project", projects)
+        cache_info = dict(cache_info, hit=False, saved=True)
     if not getattr(args, "full", False):
         projects = output.restrict_fields(projects, PROJECT_LIST_FIELDS)
         meta = dict(meta, summary_projection=True, fields=PROJECT_LIST_FIELDS)
-    emit(args, projects, meta_with_warnings(meta, []), md=_md_projects(projects) if args.md else None)
+    meta = dict(meta, cache=cache_info)
+    meta = meta_with_warnings(meta, [])
+    emit(args, projects, meta, md=_md_projects(projects) if args.md else None)
     return EXIT_OK
 def _md_projects(projects) -> str:
     rows = [[p.get("id"), p.get("identifier"), p.get("name"),

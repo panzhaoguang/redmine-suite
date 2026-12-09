@@ -29,7 +29,9 @@
 
 ```bash
 RMX me                                          # 身份摘要（--full 看整包，api_key 仍脱敏）
-RMX project list --md                           # 项目全量（--limit N 只取前 N 条）
+RMX project list --md                           # 项目列表（默认 25 条摘要，结果缓存 1 小时）
+RMX project list --all --md                     # 全量；同时刷新按名字解析用的 project 缓存
+RMX project list --refresh                      # 强制重取，不吃缓存
 RMX project show 1 --include trackers --md      # id 或 identifier 均可
 RMX project members 1 --md                      # 成员与角色（memberships，非管理员可用）
 RMX project versions 1 --md                     # 版本/里程碑（--status open|locked|closed|*）
@@ -293,6 +295,8 @@ RMX setup                                       # 已配置回 already_configure
 echo <KEY> | RMX config init --url https://redmine.corp.cn --ca-bundle ca.pem --api-key-stdin
 RMX config update --url https://新地址            # 单项变更；Key 用 --api-key-stdin
 RMX config update --display-name 潘昭光            # 给身份加中文名（只影响输出）
+RMX config update --site-name 太原安泰智能科技       # 企业中文名，写进 config.json 的 sites.<企业>
+RMX config update --site-note "内部 Redmine"        # 企业备注，可与 --site-name 并用
 RMX config rename panzhaoguang --from default     # 改身份名：配置键、目录、凭据条目一起搬
 echo <KEY> | RMX config update --api-key-stdin   # 只换 Key
 RMX config show --show-source                   # 证据来源；Key 只显末 4 位

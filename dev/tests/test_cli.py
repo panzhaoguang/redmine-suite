@@ -487,6 +487,54 @@ class TestConfigAndAuth(unittest.TestCase):
         self.assertNotIn("plain-key", p.stdout)
         self.assertIn("***", p.stdout)
 
+    def test_project_list_caches_and_agent_can_read(self):
+        """project list 要落盘（带参数指纹、1 小时），且第二次命中缓存。"""
+        home = tempfile.mkdtemp(prefix="rmx-plist-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        p = run_rmx(["project", "list", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        first = parse_out(p)
+        self.assertFalse(first["meta"]["cache"]["hit"])
+        path = Path(first["meta"]["cache"]["path"])
+        self.assertTrue(path.is_file(), "project list 应写缓存文件")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(raw["v"], 2)
+        self.assertIn("items", raw)
+        # 再看一次：命中缓存，且不再发请求也拿得到同样的项目
+        second = parse_out(run_rmx(["project", "list", "--json"], env_extra=env))
+        self.assertTrue(second["meta"]["cache"]["hit"])
+        self.assertEqual(len(second["data"]), len(first["data"]))
+        # --refresh 强制重取
+        third = parse_out(run_rmx(["project", "list", "--json", "--refresh"], env_extra=env))
+        self.assertFalse(third["meta"]["cache"]["hit"])
+        # 参数不同就不能复用同一份
+        other = parse_out(run_rmx(["project", "list", "--status", "closed", "--json"], env_extra=env))
+        self.assertFalse(other["meta"]["cache"]["hit"])
+
+    def test_site_name_in_config(self):
+        home = tempfile.mkdtemp(prefix="rmx-site-")
+        run_rmx(["config", "init", "--url", BASE, "--api-key-stdin"],
+                env_extra={"REDMINE_SUITE_HOME": home}, stdin="k-site\n")
+        p = run_rmx(["config", "update", "--site-name", "太原测试企业", "--site-note", "内部 Redmine",
+                     "--json"], env_extra={"REDMINE_SUITE_HOME": home})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        slug = [k for k in cfg["sites"]][0]
+        self.assertEqual(cfg["sites"][slug]["name"], "太原测试企业")
+        self.assertEqual(cfg["sites"][slug]["note"], "内部 Redmine")
+        out = parse_out(run_rmx(["config", "show", "--json"], env_extra={"REDMINE_SUITE_HOME": home}))
+        self.assertEqual(out["data"]["site"]["name"], "太原测试企业")
+        # 未知字段（手写的）不能被覆盖
+        data = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        data["sites"][slug]["owner"] = "运维组"
+        (Path(home) / "config.json").write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                                                encoding="utf-8")
+        run_rmx(["config", "update", "--site-name", "新名字", "--json"],
+                env_extra={"REDMINE_SUITE_HOME": home})
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["sites"][slug]["name"], "新名字")
+        self.assertEqual(cfg["sites"][slug]["owner"], "运维组")
+
     def test_phantom_profile_not_listed_and_not_created(self):
         """不带 --profile 跑命令，不能凭空造出一个空身份，也不能把空目录算成在册身份。"""
         home = tempfile.mkdtemp(prefix="rmx-phantom-")
