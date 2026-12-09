@@ -279,6 +279,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"time_entries": entries, "total_count": total,
                              "offset": offset, "limit": limit})
         elif path == "/projects/1/memberships.json":
+            bump_state("get_memberships")
             self._send(200, {"memberships": MEMBERSHIPS, "total_count": len(MEMBERSHIPS),
                              "offset": 0, "limit": limit})
         elif path == "/projects/1/versions.json":

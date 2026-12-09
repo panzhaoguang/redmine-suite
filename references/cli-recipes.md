@@ -33,6 +33,17 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
+## 名称 → id：只取需要的
+
+```bash
+RMX resolve project 清华          # {"kind":"project","id":160,"name":"其他清华工作"}
+RMX resolve query A0             # {...,"id":65}
+RMX resolve user 王泽皓 --project 160
+RMX resolve group 创新部
+```
+
+只回三个字段，用于「我要拿一个 id」的场景；不要为了一个 id 去 `project list` 拉整表。`project list` 只在用户明确要「列一下项目」时用，默认 25 条摘要。
+
 ## 按部门/群组查耗时
 
 Redmine 的工时接口只能按人/项目/问题过滤，没有群组维度；CLI 用「取群组成员 → 逐人查 → 合并去重」实现：
@@ -51,11 +62,12 @@ RMX time list --group 清源.技术创新部 --from 2026-12-01 --to 2026-12-07 -
 
 | 数据 | 缓存文件 | 寿命 | 内容 |
 |---|---|---|---|
-| 项目 | `cache-<host>-project.json` | 7d | id/identifier/name/status/parent（94 条约 13KB） |
-| 已存查询 | `cache-<host>-query.json` | 7d | id/name/is_public/project_id |
-| 群组/部门 | `cache-<host>-group.json` | 7d | id/name |
-| 用户 | `cache-<host>-user.json` | 7d | id/name/login（需管理员，否则 403） |
-| 枚举 | `cache-<host>-{status,tracker,priority,activity}.json` | 1d | id/name |
+| 项目 | `cache-<host>-project.json` | 命令 1d / 文件 7d | id/identifier/name/status/parent（94 条约 13KB） |
+| 已存查询 | `cache-<host>-query.json` | 命令 1d / 文件 7d | id/name/is_public/project_id |
+| 群组/部门 | `cache-<host>-group.json` | 命令 1d / 文件 7d | id/name |
+| 用户 | `cache-<host>-user.json` | 命令 1d / 文件 7d | id/name/login（需管理员，否则 403） |
+| 项目成员 | `cache-<host>-members-<项目id>.json` | 命令 1d / 文件 7d | membership_id/user_id/name/login/type/roles（普通账号即可） |
+| 枚举 | `cache-<host>-{status,tracker,priority,activity}.json` | 7d | id/name |
 
 文件结构：`{"ts": <unix 时间戳>, "items": [ ... ]}`，可直接 Read。
 

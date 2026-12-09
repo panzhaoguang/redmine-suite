@@ -508,6 +508,30 @@ def mock_state():
         return json.loads(r.read().decode())
 
 
+class TestResolve(unittest.TestCase):
+    """resolve：只回 id，不拉整表。"""
+
+    def test_project(self):
+        out = parse_out(run_rmx(["resolve", "project", "VPP DR 平台", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["kind"], "project")
+        self.assertEqual(out["data"]["id"], 1)   # 名称可能被其他用例改过，只校验 id
+
+    def test_query(self):
+        out = parse_out(run_rmx(["resolve", "query", "A1", "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["id"], 1)
+
+    def test_user_via_members_without_users_api(self):
+        out = parse_out(run_rmx(["resolve", "user", "成员0号", "--project", "1", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["id"], 10)
+
+    def test_unknown(self):
+        p = run_rmx(["resolve", "project", "不存在的项目", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "UNKNOWN_NAME")
+
+
 class TestCacheCommands(unittest.TestCase):
     """cache status / sync / path：给 agent 直接读的快照。"""
 
@@ -527,6 +551,16 @@ class TestCacheCommands(unittest.TestCase):
         self.assertGreater(rows["project"]["count"], 0)
         self.assertFalse(rows["project"]["stale"])
         self.assertTrue(rows["project"]["path"].endswith("project.json"))
+
+    def test_project_members_cached(self):
+        home = tempfile.mkdtemp(prefix="rmx-mem-")
+        env = dict(online(), REDMINE_SUITE_HOME=home)
+        first = parse_out(run_rmx(["project", "members", "1", "--json"], env_extra=env))
+        self.assertTrue(first["data"])
+        before = mock_state().get("get_memberships", 0)
+        again = parse_out(run_rmx(["project", "members", "1", "--json"], env_extra=env))
+        self.assertEqual(len(again["data"]), len(first["data"]))
+        self.assertEqual(mock_state().get("get_memberships", 0), before)
 
     def test_sync_unknown_kind(self):
         p = run_rmx(["cache", "sync", "--only", "nope", "--json"], env_extra=online())

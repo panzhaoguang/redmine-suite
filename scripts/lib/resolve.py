@@ -26,9 +26,16 @@ KINDS = {
 
 _MEM: dict[str, tuple[float, list]] = {}
 
+# 缓存文件结构版本：字段变化时 +1，旧文件自动失效，避免读到旧 schema 静默出错
+SCHEMA = 2
+
 # 每类数据的缓存寿命：枚举偶尔会被管理员改（只加不删），项目/查询几乎不动。
-TTLS = {"tracker": 86400, "status": 86400, "priority": 86400, "activity": 86400,
-        "project": 604800, "query": 604800, "group": 604800, "user": 604800}
+# 命令解析用的有效期：枚举很稳（7 天），名单类偏保守（1 天），因为命令往往要求"当前"数据
+TTLS = {"tracker": 604800, "status": 604800, "priority": 604800, "activity": 604800,
+        "project": 86400, "query": 86400, "group": 86400, "user": 86400,
+        "members": 86400}
+# 快照文件本身保留 7 天，供 agent 直接 Read（超出才建议 sync）
+AGENT_TTL = 604800
 
 # agent 可以直接 Read 的缓存清单：kind -> 说明
 CACHE_KINDS = {
@@ -36,6 +43,7 @@ CACHE_KINDS = {
     "query": "已存查询（id/name/is_public/project_id）",
     "group": "群组/部门（id/name）",
     "user": "用户（id/name/login）",
+    "members": "项目成员（id/name/login/角色，按项目分文件）",
     "status": "状态枚举",
     "tracker": "跟踪器枚举",
     "priority": "优先级枚举",
@@ -69,6 +77,8 @@ def _load_cached(client, kind: str) -> list | None:
     path = _cache_file(client, kind)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw.get("v") != SCHEMA:
+            return None
         if time.time() - raw.get("ts", 0) > _ttl(kind):
             return None
         return raw.get("items")
@@ -80,7 +90,7 @@ def _store_cached(client, kind: str, items: list) -> None:
     try:
         path = _cache_file(client, kind)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"ts": int(time.time()), "items": items},
+        tmp.write_text(json.dumps({"v": SCHEMA, "ts": int(time.time()), "items": items},
                                   ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)   # 原子替换，避免并发写出半截 JSON
     except OSError:
@@ -204,6 +214,25 @@ def _match_project(projects, value, s):
                        exit_code=EXIT_USAGE)
 
 
+def members_items(client, project_id, refresh: bool = False) -> list:
+    """项目成员（含角色）：普通账号也能读 memberships，管理员不是必需。"""
+    def fetch():
+        rows, _meta = client.get_all(f"/projects/{project_id}/memberships.json")
+        out = []
+        for m in rows:
+            u = m.get("user") or m.get("group") or {}
+            roles = m.get("roles") or []
+            out.append({"membership_id": m.get("id"),
+                        "id": u.get("id"),
+                        "name": u.get("name") or f"{u.get('lastname', '')}{u.get('firstname', '')}".strip(),
+                        "login": u.get("login"),
+                        "type": "group" if m.get("group") else "user",
+                        "roles": [r.get("name") for r in roles],
+                        "inherited": [r.get("name") for r in roles if r.get("inherited")]})
+        return out
+    return _cached(client, f"members-{project_id}", fetch, refresh)
+
+
 def user_items(client, refresh: bool = False) -> list:
     """用户名单缓存（需管理员；普通账号会 403，sync 会如实报错）。"""
     def fetch():
@@ -234,11 +263,12 @@ def resolve_user(client, value, project_id=None):
     candidates: list[dict] = []
     if project_id:
         try:
-            members, _meta = client.get_all(f"/projects/{project_id}/memberships.json")
-            for m in members:
-                u = m.get("user") or m.get("group") or {}
-                candidates.append({"id": u.get("id"), "name": u.get("name"),
-                                   "login": u.get("login")})
+            candidates = members_items(client, project_id)
+        except RedmineError:
+            pass
+    if not candidates:
+        try:
+            candidates = user_items(client)
         except RedmineError:
             pass
     if not candidates:
@@ -354,15 +384,34 @@ def cache_entries(client) -> list:
         path = _cache_file(client, kind)
         item = {"kind": kind, "desc": desc, "path": str(path),
                 "exists": path.exists(), "count": None, "age_s": None,
-                "ttl_s": _ttl(kind), "stale": None}
+                "ttl_s": _ttl(kind), "agent_ttl_s": AGENT_TTL,
+                "stale": None, "agent_stale": None}
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 item["count"] = len(raw.get("items") or [])
                 item["age_s"] = int(now - raw.get("ts", 0))
                 item["stale"] = item["age_s"] > _ttl(kind)
+                item["agent_stale"] = item["age_s"] > AGENT_TTL
             except (OSError, ValueError):
                 item["stale"] = True
+        out.append(item)
+    # 项目成员缓存按项目分文件，动态发现
+    slug = (getattr(client, "base_url", "") or "").replace("/", "_").replace(":", "_")
+    for path in sorted(cache_dir(client).glob(f"cache-{slug}-members-*.json")):
+        pid = path.stem.rsplit("-", 1)[-1]
+        item = {"kind": f"members-{pid}", "desc": f"项目 {pid} 成员",
+                "path": str(path), "exists": True, "count": None, "age_s": None,
+                "ttl_s": _ttl("members"), "agent_ttl_s": AGENT_TTL,
+                "stale": None, "agent_stale": None}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            item["count"] = len(raw.get("items") or [])
+            item["age_s"] = int(now - raw.get("ts", 0))
+            item["stale"] = item["age_s"] > _ttl("members")
+            item["agent_stale"] = item["age_s"] > AGENT_TTL
+        except (OSError, ValueError):
+            item["stale"] = True
         out.append(item)
     return out
 
@@ -371,7 +420,8 @@ def sync_cache(client, only=None) -> list:
     """强制刷新缓存文件；only 可限定若干 kind。返回刷新结果。"""
     wanted = set(only or CACHE_KINDS)
     results = []
-    for kind in CACHE_KINDS:
+    kinds = list(CACHE_KINDS) + [k for k in wanted if k.startswith("members-")]
+    for kind in kinds:
         if kind not in wanted:
             continue
         try:
@@ -385,6 +435,8 @@ def sync_cache(client, only=None) -> list:
                 items = group_items(client, refresh=True)
             elif kind == "user":
                 items = user_items(client, refresh=True)
+            elif kind.startswith("members-"):
+                items = members_items(client, int(kind.split("-", 1)[1]), refresh=True)
             else:
                 continue
             results.append({"kind": kind, "ok": True, "count": len(items),

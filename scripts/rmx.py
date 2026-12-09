@@ -994,20 +994,17 @@ def cmd_project_members(args) -> int:
     args.id = resolvelib.resolve_project(client, args.id)
     warnings = []
     t0 = time.time()
-    members, meta = client.get_all(f"/projects/{args.id}/memberships.json")
+    cached = resolvelib.members_items(client, args.id)
     audit_call(args, client, "GET", f"/projects/{args.id}/memberships.json", t0=t0)
     out_rows = []
-    for m in members:
-        # roles 里同名角色可能因继承重复出现，按出现顺序去重
-        roles = list(dict.fromkeys(r.get("name") for r in m.get("roles", [])))
-        user = m.get("user") or m.get("group") or {}
+    for m in cached:
         out_rows.append({
-            "membership_id": m.get("id"),
-            "user_id": user.get("id"),
-            "name": user.get("name") or f"#{user.get('id')}",
-            "type": "group" if m.get("group") else "user",
-            "roles": roles,
-            "inherited": [r.get("name") for r in m.get("roles", []) if r.get("inherited")],
+            "membership_id": m.get("membership_id"),
+            "user_id": m.get("id"),
+            "name": m.get("name") or f"#{m.get('id')}",
+            "type": m.get("type") or "user",
+            "roles": list(dict.fromkeys(m.get("roles") or [])),
+            "inherited": m.get("inherited") or [],
         })
     # 需要更多用户属性时才试 /users.json（大概率 403）
     if args.with_users:
@@ -1016,7 +1013,8 @@ def cmd_project_members(args) -> int:
             warnings.append("/users.json 可访问（管理员）")
         except RedmineError:
             warnings.append("/users.json 不可访问（非管理员），成员信息来自 memberships.json 降级")
-    emit(args, out_rows, meta_with_warnings(meta, warnings),
+    emit(args, out_rows,
+         meta_with_warnings({"total": len(out_rows)}, warnings),
          md=output.md_table(["membership", "user", "姓名", "类型", "角色"],
                             [[r["membership_id"], r["user_id"], r["name"], r["type"],
                               ",".join(r["roles"])] for r in out_rows], "项目成员") if args.md else None)
@@ -2045,6 +2043,43 @@ def cmd_wiki_delete(args) -> int:
     emit(args, {"deleted": args.title})
 
 
+# ================================================================ resolve（只换 id，不回整表）
+
+def cmd_resolve(args) -> int:
+    """名称 → id 的最小输出：只回 {kind,id,name}，避免为了一个 id 拉整张表。"""
+    client, cfg = make_client(args)
+    kind, value = args.kind, args.value
+    if kind == "project":
+        rid = resolvelib.resolve_project(client, value)
+        name = next((p.get("name") for p in resolvelib.project_items(client)
+                     if p.get("id") == rid), None)
+    elif kind == "user":
+        pid = resolvelib.resolve_project(client, args.project) if args.project else None
+        rid = resolvelib.resolve_user(client, value, pid)
+        name = None
+        try:
+            pool = (resolvelib.members_items(client, pid) if pid
+                    else resolvelib.user_items(client))
+            name = next((u.get("name") for u in pool if u.get("id") == rid), None)
+        except RedmineError:
+            pass
+    elif kind == "group":
+        rid = resolvelib.resolve_group(client, value)
+        name = next((g.get("name") for g in resolvelib.group_items(client)
+                     if g.get("id") == rid), None)
+    elif kind == "query":
+        pid = resolvelib.resolve_project(client, args.project) if args.project else None
+        rid = resolvelib.resolve_query(client, value, pid)
+        name = next((q.get("name") for q in resolvelib.query_items(client, pid)
+                     if q.get("id") == rid), None)
+    else:
+        raise RedmineError("BAD_RESOLVE_KIND", f"不支持的类型: {kind}",
+                           hint="可用: project / user / group / query",
+                           exit_code=EXIT_USAGE)
+    emit(args, {"kind": kind, "id": rid, "name": name})
+    return EXIT_OK
+
+
 # ================================================================ cache（本地名单快照）
 
 def cmd_cache(args) -> int:
@@ -2071,7 +2106,7 @@ def cmd_cache(args) -> int:
     # status
     rows = resolvelib.cache_entries(client)
     emit(args, rows, {"dir": str(resolvelib.cache_dir(client))},
-         md=output.md_table(["类型", "说明", "条数", "年龄", "TTL", "过期", "路径"],
+         md=output.md_table(["类型", "说明", "条数", "年龄", "命令TTL", "需同步", "路径"],
                             [[r["kind"], r["desc"], r["count"] if r["count"] is not None else "-",
                               f"{r['age_s']}s" if r["age_s"] is not None else "-",
                               f"{r['ttl_s']}s", "是" if r["stale"] else "否", r["path"]]
@@ -2540,6 +2575,13 @@ def build_parser() -> argparse.ArgumentParser:
     w4.add_argument("project")
     w4.add_argument("title")
     w4.set_defaults(func=cmd_wiki_delete)
+
+    # ---------------- resolve：名称 → id（最小输出） ----------------
+    pr = sub.add_parser("resolve", help="名称→id 只回 {kind,id,name}，不为一个 id 拉整表")
+    pr.add_argument("kind", choices=["project", "user", "group", "query"])
+    pr.add_argument("value", help="id / identifier / 名称（唯一子串即可）")
+    pr.add_argument("--project", help="解析 user/query 时的项目上下文（可选）")
+    pr.set_defaults(func=cmd_resolve)
 
     # ---------------- cache：本地名单快照（agent 可直接读文件） ----------------
     pca = sub.add_parser("cache", help="本地名单缓存：查看/同步/取路径（agent 可直接 Read 文件）")

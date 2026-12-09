@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.10.0"
+  version: "2.11.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -33,6 +33,7 @@ metadata:
 | 查部门/群组耗时 | `RMX time list --group 清源.技术创新部 --spent-on 2026-12-08 --md`（必须带时间范围） |
 | 报工防重复 | `RMX time log --issue 123 --hours 2 --activity 开发 --comment 开发 --dedupe --yes`（同人同日同工时已存在则跳过并回报 existing） |
 | 查 / 记 / 改耗时 | `RMX time list --issue 123 --from 2026-12-01 --to 2026-12-09 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
+| 名称 → id | `RMX resolve project 清华` · `RMX resolve query A0` · `RMX resolve user 王泽皓` |
 | 用我保存的过滤条件 | `RMX query list --md` · `RMX issue list --query 'A1-我被指派的问题' --md` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
@@ -77,8 +78,8 @@ metadata:
 - `raw` 默认 200KB 上限：列表按条截断并给 `meta.truncated/total/returned`，dict 超限报 `RESPONSE_TOO_LARGE`；`--max-bytes` 可调，0 不限
 - 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
 - 部门维度：Redmine 没有「部门」字段，部门通常是**群组**。`time list --group <名称|id>` 会取群组成员逐个查同一时间窗再合并去重，`meta` 给 `members/hours_total/group_id`；必须带 `--from/--to` 或 `--spent-on`，否则报 `RANGE_REQUIRED`
-- **本地快照缓存**（`~/.redmine-suite/cache/cache-<host>-<kind>.json`）：项目 / 已存查询 / 群组 / 用户 **7 天**，枚举（状态/跟踪器/优先级/活动）**1 天**。文件结构 `{"ts": 时间戳, "items": [...]}`
-- **名单类信息优先读缓存文件，不要每次都调 rmx**：`RMX cache path` 拿目录、`RMX cache status --md` 看条数/年龄/是否过期，然后直接 Read 对应 JSON（项目 13KB、用户 5KB 量级）
+- **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/cache/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
+- **缓存寿命**：枚举（状态/跟踪器/优先级/活动）7 天；项目 / 已存查询 / 群组 / 用户 / 项目成员 **命令取用 1 天**、**文件本身建议 7 天内 Read**。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级会自动失效
 - 过期或怀疑不新时 `RMX cache sync`（可 `--only project,user`）一次性刷新；日常业务命令（`issue list`、`time list` 等）会自动维护缓存，`project update` 成功会清项目缓存
 - 名称解析先查缓存，解析不到会自动刷新一次；`--refresh` 全局强制重取
 - `-o json|table|compact` 统一格式开关（`table` 即 `--md`）；`-o csv` 不支持，用 `-o json --jq '...|@csv'`
