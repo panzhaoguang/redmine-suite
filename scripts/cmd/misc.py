@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, tz as tzlib
-from lib import resolve as resolvelib
+from lib import resolve as resolvelib, rules as ruleslib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -411,6 +411,33 @@ def cmd_meta(args) -> int:
                             [[i.get("id"), i.get("name")] for i in items],
                             args.meta_cmd) if args.md else None)
     return EXIT_OK
+def cmd_rules(args) -> int:
+    """企业必填规则：show / init / path。"""
+    sub = getattr(args, "rules_cmd", None)
+    if sub == "path":
+        emit(args, {"path": str(ruleslib.path())})
+        return EXIT_OK
+    if sub == "init":
+        p, written = ruleslib.save_defaults(force=getattr(args, "force", False))
+        emit(args, {"path": str(p), "written": written,
+                    "rules": ruleslib.load() if written or getattr(args, "force", False) else None},
+             {"warnings": [] if written else ["已存在 rules.json，未覆盖；要重建加 --force"]})
+        return EXIT_OK
+    try:
+        loaded = ruleslib.load()
+    except ValueError as e:
+        raise RedmineError("RULES_INVALID", str(e),
+                           hint=f"修好 JSON 或删除 {ruleslib.path()} 关闭本地预校验",
+                           exit_code=EXIT_USAGE) from None
+    if loaded is None:
+        emit(args, {"configured": False, "path": str(ruleslib.path()),
+                    "hint": "未配置，跳过本地预校验；需要本实例规则执行 rmx rules init"},
+             {"warnings": ["rules.json 不存在：不做本地必填校验"]})
+        return EXIT_OK
+    emit(args, {"configured": True, "path": str(ruleslib.path()), "rules": loaded})
+    return EXIT_OK
+
+
 def cmd_raw(args) -> int:
     client, cfg = make_client(args)
     method = args.method.upper()

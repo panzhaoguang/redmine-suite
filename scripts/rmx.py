@@ -87,6 +87,7 @@ from cmd.misc import (
     cmd_cache,
     cmd_query_list,
     cmd_meta,
+    cmd_rules,
     cmd_raw,
 )
 from lib.cli import (
@@ -310,6 +311,11 @@ def build_parser() -> argparse.ArgumentParser:
     p5.add_argument("--ids", help="批量：逗号分隔的 issue id，如 10772,10773")
     p5.add_argument("--to", required=True, help="目标状态 id 或名称")
     p5.add_argument("--note")
+    p5.add_argument("--assignee", help="流转同时指派：id / login / 姓名 / me")
+    p5.add_argument("--start-date", dest="start_date", help="流转同时设开始日期 YYYY-MM-DD")
+    p5.add_argument("--due-date", dest="due_date", help="流转同时设结束日期 YYYY-MM-DD")
+    p5.add_argument("--cf", action="append",
+                    help="流转同时设自定义字段 <字段id>=<值>（如 30=5 评分、25=77 审核人）")
     p5.set_defaults(func=cmd_issue_transition)
     pc1 = psub.add_parser("close", help="关闭问题（按工作流选一个 is_closed 状态）")
     pc1.add_argument("id", type=int)
@@ -477,6 +483,17 @@ def build_parser() -> argparse.ArgumentParser:
     mk = psub.add_parser("timezone", help="客户端/服务器时区与「服务器今天」口径")
     mk.set_defaults(func=cmd_meta, meta_kind="timezone")
 
+    # ---------------- rules：企业必填规则（本地预校验） ----------------
+    pu_ = sub.add_parser("rules", help="企业必填规则：查看/初始化/路径（改 rules.json 即生效）")
+    rusub = pu_.add_subparsers(dest="rules_cmd")
+    r1 = rusub.add_parser("show", help="当前生效的规则（未配置则说明不校验）")
+    r1.set_defaults(func=cmd_rules)
+    r2 = rusub.add_parser("init", help="写入本实例默认规则（已存在需 --force）")
+    r2.add_argument("--force", action="store_true", help="覆盖已有 rules.json")
+    r2.set_defaults(func=cmd_rules)
+    r3 = rusub.add_parser("path", help="打印 rules.json 路径")
+    r3.set_defaults(func=cmd_rules)
+
     # ---------------- raw：兜底 ----------------
     p = sub.add_parser("raw", help="任意端点兜底（删除类操作只能用这里）")
     p.add_argument("--method", default="GET")
@@ -517,6 +534,7 @@ def _add_issue_fields(p, create: bool):
     p.add_argument("--version", help="版本 id 或名称（需能确定项目）")
     p.add_argument("--parent", type=int)
     p.add_argument("--estimate", type=float)
+    p.add_argument("--start-date", dest="start_date", help="开始日期 YYYY-MM-DD")
     p.add_argument("--due")
     p.add_argument("--status", help="状态 id 或名称（已解决/已关闭…）")
     p.add_argument("--progress", type=int)

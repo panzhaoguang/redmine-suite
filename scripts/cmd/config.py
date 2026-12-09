@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, tz as tzlib
+from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, rules as ruleslib, tz as tzlib
 from lib import resolve as resolvelib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
@@ -649,6 +649,21 @@ def cmd_doctor(args) -> int:
     add("openssl", "pass" if exe else "warn",
         f"openssl={exe}" if exe else "未找到 openssl：p12 转换与 mtls 一键配置不可用，其余功能不受影响",
         None if exe else "macOS: brew install openssl；Windows: 随 Git for Windows 提供，或装 OpenSSL")
+
+    # 4c2. 企业必填规则（本地预校验）
+    try:
+        rl = ruleslib.load()
+    except ValueError as e:
+        add("rules", "fail", str(e), f"修好 {ruleslib.path()} 或删除该文件关闭预校验")
+    else:
+        if rl is None:
+            add("rules", "warn", "未配置 rules.json，不做本地必填预校验",
+                "本实例规则固定就执行一次 rmx rules init（工时需 issue+备注、已排期需起止日期、已解决需评分+审核人）")
+        else:
+            tl = (rl.get("time_log") or {}).get("require") or []
+            tr = list((rl.get("transitions") or {}).keys())
+            add("rules", "pass",
+                f"已配置：工时必填 {','.join(tl) or '无'}；流转约束 {','.join(tr) or '无'}")
 
     # 4d. 时区口径：spent_on 用服务器日期，客户端与服务器跨日时会算错一天
     tzs = tzlib.status(cfg)

@@ -14,6 +14,7 @@
 - 名称 → id：只取需要的
 - 按部门/群组查耗时
 - 本地缓存与刷新
+- 企业必填规则（rules.json）
 - 时区与「服务器今天」
 - 已存查询（自定义 filter）
 - 过滤与格式（--jq / -o）
@@ -130,6 +131,18 @@ RMX --refresh issue list ...        # 单次绕过缓存
 - 文件命名 `cache-<host>-<kind>.json`（项目成员、项目配置包再带 id），结构 `{"v":2,"ts":…,"items":[…]}`，可直接 Read
 - `RMX project update` 成功会清项目缓存；解析失败自动刷新一次，新建项目/查询后立刻可用
 - 缓存只服务名称解析，任何读写仍走服务器；不确定是否最新就 `--refresh`
+
+## 企业必填规则（rules.json）
+
+```bash
+RMX rules show --md     # 当前生效的必填规则
+RMX rules init          # 写入本实例默认规则（已存在需 --force）
+RMX rules path          # rules.json 路径
+```
+
+- 报工缺 issue/备注、流转缺必填字段时，本地直接报 `RULE_VIOLATION`（退出码 6），不发请求
+- 流转可顺带补字段：`--assignee` / `--start-date` / `--due-date` / `--cf <id>=<值>`
+- 删掉 rules.json 即关闭本地预校验；内容与含义见 `references/instance-rules.md`
 
 ## 时区与「服务器今天」
 

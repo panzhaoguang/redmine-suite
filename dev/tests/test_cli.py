@@ -65,6 +65,54 @@ def online(**extra):
     return env
 
 
+class TestInstanceRules(unittest.TestCase):
+    """企业必填规则：本地预校验，避免把注定 422 的请求发出去。"""
+
+    def test_no_rules_file_means_no_check(self):
+        p = run_rmx(["rules", "show", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(parse_out(p)["data"]["configured"])
+
+    def test_init_writes_rules(self):
+        home = tempfile.mkdtemp(prefix="rmx-rules-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        out = parse_out(run_rmx(["rules", "init", "--json"], env_extra=env))["data"]
+        self.assertTrue(out["written"])
+        self.assertIn("已排期", out["rules"]["transitions"])
+        self.assertEqual(out["rules"]["time_log"]["require"], ["issue", "comment"])
+        again = parse_out(run_rmx(["rules", "init", "--json"], env_extra=env))
+        self.assertFalse(again["data"]["written"])
+        self.assertTrue(again["meta"]["warnings"])
+
+    def test_time_log_requires_comment_when_rules_present(self):
+        home = tempfile.mkdtemp(prefix="rmx-rules2-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["rules", "init", "--json"], env_extra=env)
+        p = run_rmx(["time", "log", "--issue", "1", "--hours", "2", "--dry-run", "--json"],
+                    env_extra=env)
+        self.assertEqual(p.returncode, 6, p.stderr)
+        self.assertEqual(parse_err(p)["error"]["code"], "RULE_VIOLATION")
+        ok = run_rmx(["time", "log", "--issue", "1", "--hours", "2",
+                      "--comment", "联调", "--dry-run", "--json"], env_extra=env)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_rules_engine_semantics(self):
+        """五要素口径：payload 或当前对象有值即算满足。"""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from lib import rules as ruleslib
+        rules = {"time_log": {"require": ["issue", "comment"]},
+                 "transitions": {"已解决": {"require": ["custom_field:30", "custom_field:25"]}},
+                 "labels": {"custom_field:30": "评分", "custom_field:25": "审核人"}}
+        self.assertEqual(ruleslib.check_time_log({"issue_id": 1, "comments": "x"}, rules), [])
+        self.assertEqual(len(ruleslib.check_time_log({"issue_id": 1}, rules)), 1)
+        cur = {"custom_fields": [{"id": 25, "value": "77"}, {"id": 30, "value": ""}]}
+        missing, hit = ruleslib.check_transition("已解决", cur, {"custom_fields": [{"id": 30, "value": "A"}]}, rules)
+        self.assertEqual((missing, hit), ([], "已解决"))
+        missing, _ = ruleslib.check_transition("已解决", {}, {}, rules)
+        self.assertEqual(len(missing), 2)
+        self.assertEqual(ruleslib.check_transition("进行中", {}, {}, rules), ([], None))
+
+
 class TestNum(unittest.TestCase):
     """hours 三种形态解析。"""
 

@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
-from lib import resolve as resolvelib, tz as tzlib
+from lib import resolve as resolvelib, rules as ruleslib, tz as tzlib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -173,6 +173,7 @@ def cmd_time_log(args) -> int:
 
     path = "/time_entries.json"
     payload = {"time_entry": te}
+    _check_time_rules(te)
     if getattr(args, "dedupe", False):
         dup = _find_duplicate_time_entry(client, te, cfg)
         if dup:
@@ -216,6 +217,10 @@ def _time_log_batch(args) -> int:
     if not isinstance(items, list) or not items:
         raise RedmineError("BAD_BATCH", "批量内容必须是非空数组", exit_code=EXIT_USAGE)
     client, cfg = make_client(args)
+    try:
+        _rules = ruleslib.load()
+    except ValueError as e:
+        raise RedmineError("RULES_INVALID", str(e), exit_code=EXIT_USAGE) from None
     plan = []
     for idx, it in enumerate(items):
         if not isinstance(it, dict) or not it.get("issue") or it.get("hours") in (None, ""):
@@ -231,6 +236,13 @@ def _time_log_batch(args) -> int:
                 raise RedmineError("COMMENT_TOO_LONG", f"第 {idx + 1} 条 comments 超 255 字符",
                                    exit_code=EXIT_USAGE)
             te["comments"] = str(it["comment"])
+        missing = ruleslib.check_time_log(te, _rules)
+        if missing:
+            raise RedmineError(
+                "RULE_VIOLATION",
+                f"第 {idx + 1} 条缺少必填：{'、'.join(missing)}",
+                hint=f"规则来自 {ruleslib.path()}；批量每条都要满足",
+                exit_code=errmod.EXIT_INVALID)
         plan.append(te)
     if args.dry_run:
         emit(args, {"dry_run": True, "count": len(plan),
@@ -263,6 +275,23 @@ def _time_log_batch(args) -> int:
                            hint="看 data 里的 code/message；失败的可以修正后单独重试",
                            exit_code=errmod.EXIT_INVALID)
     return EXIT_OK
+def _check_time_rules(te: dict) -> None:
+    """按 rules.json 做本地必填预校验，避免发出注定 422 的请求。"""
+    try:
+        rules = ruleslib.load()
+    except ValueError as e:
+        raise RedmineError("RULES_INVALID", str(e),
+                           hint=f"修好 {ruleslib.path()} 或删除该文件关闭校验",
+                           exit_code=EXIT_USAGE) from None
+    missing = ruleslib.check_time_log(te, rules)
+    if missing:
+        raise RedmineError(
+            "RULE_VIOLATION",
+            f"本实例要求工时必填：{'、'.join(missing)}（当前缺失）",
+            hint=f"补齐后重试；规则来自 {ruleslib.path()}，可由管理员修改",
+            exit_code=errmod.EXIT_INVALID)
+
+
 def _find_duplicate_time_entry(client, te, cfg):
     """同人 + 同日 + 同工时 +（同活动或同备注）视为重复，用于重试幂等。"""
     if te.get("spent_on"):

@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
-from lib import resolve as resolvelib
+from lib import resolve as resolvelib, rules as ruleslib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -262,6 +262,17 @@ def cmd_issue_create(args) -> int:
     emit(args, {"id": created.get("id"), "subject": created.get("subject"),
                 "url": f"{client.base_url}/issues/{created.get('id')}"})
     return EXIT_OK
+def _status_name(client, status_id) -> str:
+    """状态 id → 名称（走枚举缓存，不额外发请求）。"""
+    try:
+        for it in resolvelib.enum_items(client, "status"):
+            if it.get("id") == status_id:
+                return it.get("name") or str(status_id)
+    except RedmineError:
+        pass
+    return str(status_id)
+
+
 def cmd_issue_update(args) -> int:
     client, cfg = make_client(args)
     if args.project:
@@ -274,6 +285,14 @@ def cmd_issue_update(args) -> int:
         raise RedmineError("NOTHING_TO_UPDATE", "未提供任何要更新的字段", exit_code=EXIT_USAGE)
     path = f"/issues/{args.id}.json"
     payload = {"issue": issue}
+    if "status_id" in issue:
+        # 状态变更同样受企业规则约束（如改为已解决要有评分与审核人）
+        cur = {}
+        try:
+            cur = (client.get(f"/issues/{args.id}.json") or {}).get("issue", {}) or {}
+        except RedmineError:
+            pass
+        _check_transition_rules(_status_name(client, issue["status_id"]), cur, issue)
     if args.dry_run:
         # update 的 dry-run 附带当前值对比
         current = {}
@@ -293,6 +312,43 @@ def cmd_issue_update(args) -> int:
     audit_call(args, client, "PUT", path, t0=t0)
     emit(args, {"updated": args.id, "fields": list(issue.keys())})
     return EXIT_OK
+def _transition_extras(args, client) -> dict:
+    """流转时可一并提交的必填字段（企业规则要求，如指派人/日期/评分）。"""
+    extra: dict = {}
+    if getattr(args, "assignee", None):
+        extra["assigned_to_id"] = resolvelib.resolve_user(client, args.assignee)
+    if getattr(args, "start_date", None):
+        extra["start_date"] = args.start_date
+    if getattr(args, "due_date", None):
+        extra["due_date"] = args.due_date
+    for cf in getattr(args, "cf", None) or []:
+        k, _, v = cf.partition("=")
+        if not k.strip().isdigit():
+            raise RedmineError("BAD_ARGUMENTS", f"--cf 需要 <字段id>=<值>，收到: {cf}",
+                               hint="例：--cf 30=5（评分）--cf 25=77（审核人）",
+                               exit_code=EXIT_USAGE)
+        extra.setdefault("custom_fields", []).append({"id": int(k), "value": v})
+    return extra
+
+
+def _check_transition_rules(target_name: str, issue: dict, payload_issue: dict) -> None:
+    """按 rules.json 校验目标状态的必填项：本次 payload 或当前对象有值即可。"""
+    try:
+        rules = ruleslib.load()
+    except ValueError as e:
+        raise RedmineError("RULES_INVALID", str(e),
+                           hint=f"修好 {ruleslib.path()} 或删除该文件关闭校验",
+                           exit_code=EXIT_USAGE) from None
+    missing, hit = ruleslib.check_transition(target_name, issue, payload_issue, rules)
+    if missing:
+        raise RedmineError(
+            "RULE_VIOLATION",
+            f"改为「{hit}」还缺：{'、'.join(missing)}",
+            hint=("随流转一起给：--assignee / --start-date / --due-date / --cf <字段id>=<值>；"
+                  f"规则来自 {ruleslib.path()}"),
+            exit_code=errmod.EXIT_INVALID)
+
+
 def cmd_issue_transition(args) -> int:
     """语义化状态流转：先校验 allowed_statuses 可达性。支持 --ids 批量。"""
     client, cfg = make_client(args)
@@ -323,9 +379,12 @@ def cmd_issue_transition(args) -> int:
                 exit_code=errmod.EXIT_INVALID)
         target_id = match[0]["id"]
     path = f"/issues/{args.id}.json"
-    payload = {"issue": {"status_id": target_id}}
+    target_name = next((s.get("name") for s in allowed if s.get("id") == target_id),
+                       str(args.to))
+    payload = {"issue": {"status_id": target_id, **_transition_extras(args, client)}}
     if args.note:
         payload["issue"]["notes"] = args.note
+    _check_transition_rules(target_name, issue, payload["issue"])
     if args.dry_run:
         emit(args, {"dry_run": True, "method": "PUT", "path": path, "payload": payload,
                     "current_status": output.pick(issue, "status", "name")})
@@ -366,14 +425,21 @@ def _transition_batch(client, args, ids) -> int:
                                 "message": f"可去: {[x.get('name') for x in allowed] or '(无权限流转)'}"})
                 continue
             target = hit[0]["id"]
-        plan.append({"id": iid, "status_id": target,
+        tname = next((x.get("name") for x in allowed if x.get("id") == target), str(args.to))
+        extra = _transition_extras(args, client)
+        try:
+            _check_transition_rules(tname, issue, {"status_id": target, **extra})
+        except RedmineError as e:
+            results.append({"id": iid, "ok": False, "code": e.code, "message": e.message})
+            continue
+        plan.append({"id": iid, "status_id": target, "extra": extra,
                      "from": output.pick(issue, "status", "name")})
     if args.dry_run:
         emit(args, {"dry_run": True, "planned": plan, "skipped": results})
         return EXIT_OK
     confirm_or_exit(args, f"批量流转 {len(plan)} 条 → {args.to}")
     for item in plan:
-        payload = {"issue": {"status_id": item["status_id"]}}
+        payload = {"issue": {"status_id": item["status_id"], **item.get("extra", {})}}
         if args.note:
             payload["issue"]["notes"] = args.note
         try:

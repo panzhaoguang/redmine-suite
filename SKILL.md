@@ -54,6 +54,8 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 | 删除 | `RMX issue delete 123 --yes` · `RMX time delete 54298 --yes` · `RMX attachments delete 1186 --yes` |
 | 其他端点兜底 | `RMX raw --path /issue_statuses.json` |
 
+**本实例必填（先看再动手，改由管理员改 `rules.json`）**：报工必须带 `--issue` 与 `--comment`；改「已排期」必须同时给 `--assignee --start-date --due-date`；改「已解决」必须给 `--cf 30=<A|B|C>`（评分）与 `--cf 25=<用户id>`（审核人）；建单带 `--cf 2=17`（来源，内部）或 `16`（外部）。缺项由本地 `RULE_VIOLATION` 拦下，不发请求。细节见 `references/instance-rules.md`。
+
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes，非交互加 `--yes`）→ 审计日志。
 
 **参数写名称就行**：`--project demo-project|vpp-dr`、`--tracker 任务`、`--status 已解决`、`--priority 高`、`--activity 开发`、`--assignee 张三|me`、`--version v1.0.0`。解析不到会报 `UNKNOWN_NAME` 并列出可选值，多义报 `AMBIGUOUS_NAME`，绝不猜。
@@ -114,6 +116,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 
 - 完整参数与用法：`references/cli-recipes.md`；API 端点与 6.x 差异：`references/api-endpoints.md`
 - 证书/mTLS 排障：`references/ca-and-tls.md`；凭据存放与脱敏：`references/credential-security.md`
+- 企业必填规则（工时/流转/建单）：`references/instance-rules.md`；改规则 `RMX rules show|init|path`
 - 代码结构：`scripts/rmx.py` 只放 parser 与分发；`scripts/lib/cli.py` 共享层（客户端、确认门禁、审计、归一、输出）；`scripts/cmd/{config,project,issue,time,misc}.py` 按领域实现。改某个命令只读对应文件
 - `scripts/lib/client.py` 已内置分页、耗时分数兼容、权限降级；写解析前先读它
 - `dev/` 不是技能产物：`dev/tests` 回归用例、`dev/mock` 桩服务器（安装由平台负责，无安装脚本）
