@@ -153,7 +153,8 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-wf-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         # 用 update --status 触发（不改规则的话不会拦），先写空规则关闭校验
-        (Path(home) / "rules.json").write_text('{"version":1}', encoding="utf-8")
+        site_dir(home).mkdir(parents=True, exist_ok=True)
+        (site_dir(home) / "rules.json").write_text('{"version":1}', encoding="utf-8")
         run_rmx(["issue", "transition", "1", "--to", "2", "--dry-run", "--json"], env_extra=env)
         out = parse_out(run_rmx(["meta", "workflow", "--json"], env_extra=env))["data"]
         self.assertTrue(out["edges"], "应记录到至少一条流转边")
@@ -164,7 +165,8 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-rules6-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
-        rp = Path(home) / "rules.json"
+        site_dir(home).mkdir(parents=True, exist_ok=True)
+        rp = site_dir(home) / "rules.json"
         raw = json.loads(rp.read_text(encoding="utf-8"))
         raw["transitions"]["In Progress"] = {"require": ["assigned_to", "start_date",
                                                          "due_date", "custom_field:2"]}
@@ -182,7 +184,8 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-tracker-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
-        rp = Path(home) / "rules.json"
+        site_dir(home).mkdir(parents=True, exist_ok=True)
+        rp = site_dir(home) / "rules.json"
         raw = json.loads(rp.read_text(encoding="utf-8"))
         raw["transitions"]["In Progress"] = {
             "require": ["assigned_to", "custom_field:2"],
@@ -284,7 +287,8 @@ class TestInstanceRules(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="rmx-rulechk-")
         env = {**online(), "REDMINE_SUITE_HOME": home}
         run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
-        rp = Path(home) / "rules.json"
+        site_dir(home).mkdir(parents=True, exist_ok=True)
+        rp = site_dir(home) / "rules.json"
         raw = json.loads(rp.read_text(encoding="utf-8"))
         raw["transitions"]["不存在的状态"] = {"require": ["custom_field:999"]}
         rp.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
@@ -1526,6 +1530,7 @@ class TestMultiIdentity(unittest.TestCase):
         (Path(home) / "config.json").write_text(json.dumps({
             "profiles": {"default": {"url": BASE,
                                      "client_cert": str(Path(home) / "certs" / "client.pem")}}}))
+        (Path(home) / "rules.json").write_text('{"limits":{"daily_hours":12}}')
         (Path(home) / "secrets.dat").write_text(json.dumps(
             {"profiles": {"default": {"alg": "plain-file-v1", "url": BASE,
                                       "api_key": "legacy-key-1234567890"}}}))
@@ -1543,6 +1548,9 @@ class TestMultiIdentity(unittest.TestCase):
         self.assertTrue((Path(home) / "secrets.dat.pre-2.19.bak").is_file())
         self.assertFalse((Path(home) / "secrets.dat").exists())
         self.assertTrue((Path(home) / ".migration-2.19.json").is_file())
+        # 企业规则也归到企业目录
+        self.assertTrue((site_dir(home) / "rules.json").is_file())
+        self.assertFalse((Path(home) / "rules.json").exists())
         # 迁移后仍能读到 Key（末 4 位）
         self.assertTrue(parse_out(p)["data"]["api_key"].endswith("7890"))
         # 证书绝对路径必须跟着搬，否则 mTLS 下次直接找不到文件

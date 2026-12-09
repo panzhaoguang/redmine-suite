@@ -7,7 +7,7 @@
   就能直接说「改为已解决需要 评分(30) 与 审核人(25)」。
 
 两层规则，合并后生效：
-  企业层  `<home>/rules.json`           实例的硬约束（管理员/实施时写死）
+  企业层  `<home>/sites/<企业>/rules.json`  实例的硬约束（管理员/实施时写死；按企业分开）
   个人层  `<home>/users/<profile>/rules.personal.json`  你自己的习惯（可选，覆盖或追加企业层）
           （未迁移的旧文件 `<home>/rules.personal.json` 仍会作为回落读取）
 
@@ -70,9 +70,20 @@ DEFAULT_PERSONAL = {
 }
 
 
-def path() -> Path:
+def path(profile: str | None = None) -> Path:
+    """企业层规则跟着企业走：同一台 Redmine 一份，换实例就是另一份。
+
+    未迁移前旧位置 `<home>/rules.json` 仍会回落读取，保证升级瞬间不掉规则。
+    """
     from lib import config as cfglib
-    return cfglib.home_dir() / RULES_FILE
+    prof = cfglib.resolve_profile(profile)
+    site_rules = cfglib.profile_site(prof) / RULES_FILE
+    if site_rules.exists():
+        return site_rules
+    legacy = cfglib.home_dir() / RULES_FILE
+    if legacy.exists():
+        return legacy
+    return site_rules
 
 
 def personal_path(profile: str | None = None) -> Path:
@@ -155,7 +166,7 @@ def save_defaults(force: bool = False) -> tuple[Path, bool]:
     p = path()
     if p.exists() and not force:
         return p, False
-    cfglib.ensure_dirs()
+    cfglib.ensure_layout(cfglib.resolve_profile())
     p.write_text(json.dumps(DEFAULT_RULES, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return p, True
 

@@ -1,6 +1,6 @@
 ---
 name: redmine-suite
-version: 2.19.0
+version: 2.20.0
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 
@@ -95,7 +95,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - **时区口径**：`spent_on` 的「今天」按**服务器时区**算，不按客户端。首次确认服务器时区后固定下来：`rmx config update --server-tz +08:00`；随时核对用 `rmx meta timezone`（客户端/服务器各自时区与日期、是否同日）。未配置时按本地日期并在 `doctor` 里 warn；两边不同日时，涉及 `spent_on` 的写入请显式带 `--spent-on`
 - **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/sites/<企业>/{cache,users/<login>/cache}/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
 - **本地缓存（一份文件，两种用法）**：状态/跟踪器/优先级/活动/自定义字段在**企业目录** `sites/<企业>/cache/`（同一实例所有人相同，共用一份）；已存查询/角色/项目/人员/成员/工作流观测在该用户的 `sites/<企业>/users/<login>/cache/`（本就随账号可见性变，混放会串）。rmx 自己取数**统一 1 小时**过期；Agent 直接 Read 的可接受天数由 `config update --agent-cache-days`（默认 7）决定，rmx 只报年龄不拦。判断「该填什么」先 `RMX profile show --md`（聚合摘要 + 必填自定义字段及其取值含义）
-- **规则分层**：企业层 `rules.json`（实例级共用）+ 个人层 `sites/<企业>/users/<login>/rules.personal.json`（按身份），后者 `extra_require` 追加 / `require` 替换 / `limits` 覆盖 / `defaults.activity` 补默认；同一状态可按跟踪器细分（`transitions.<状态>.trackers.<跟踪器>.require`，`*` 兜底）；`rules show` 会把规则引用的状态名/跟踪器/字段 id 与缓存对一遍
+- **规则分层**：企业层 `sites/<企业>/rules.json`（实例级共用）+ 个人层 `sites/<企业>/users/<login>/rules.personal.json`（按身份），后者 `extra_require` 追加 / `require` 替换 / `limits` 覆盖 / `defaults.activity` 补默认；同一状态可按跟踪器细分（`transitions.<状态>.trackers.<跟踪器>.require`，`*` 兜底）；`rules show` 会把规则引用的状态名/跟踪器/字段 id 与缓存对一遍
 - **工作流**：没有 REST 端点（`/workflows.json` 403），改为观测式缓存 `wf-<host>.json`——每次流转取到的 `allowed_statuses` 记成「跟踪器+当前状态 → 可去状态」，用 `RMX meta workflow --md` 查看
 - **项目配置包**：`project info` 一次抓齐基础信息/跟踪器/模块/分类/成员/版本存 `cache-<host>-proj-<id>.json`（1h），`project members`、`project versions` 都读它，不再各自发请求
 - **rmx 取数阈值统一 1 小时**（项目/查询/群组/用户/成员/枚举/字段同一阈值）：1h 内命中省一次请求，超时下次调用自动重取，不必手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效

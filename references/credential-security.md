@@ -11,13 +11,14 @@
 | 覆盖 | 环境变量 `REDMINE_SUITE_HOME` | 重定向到任意目录 |
 
 ```
-config.json     非敏感：profiles{url, ca_bundle, verify_tls, default_project, server_tz, agent_cache_days}
-secrets.dat     密文（base64），{"profiles": {"<profile>": {"alg": "...", "blob": "..."}}}
-certs/          客户端证书 / CA 证书副本
-cache/          元数据缓存（cache-<host>-<kind>.json，wf-<host>.json）
-rules.json      企业必填规则
-rules.personal.json  个人规则层
-audit.log       审计（0600），超 5MB 自动轮转为 audit.log.1（只留一代，要留久就拷走）
+config.json                        非敏感：profiles{url, ca_bundle, verify_tls, default_project, server_tz}
+sites/<企业>/rules.json            该企业的必填规则
+sites/<企业>/certs/                该企业的客户端证书 / CA
+sites/<企业>/cache/                实例级枚举缓存
+sites/<企业>/users/<login>/secrets.dat        该用户的 Key（密文/0600）
+sites/<企业>/users/<login>/cache/             账号级缓存（查询/角色/项目/成员/工作流观测）
+sites/<企业>/users/<login>/rules.personal.json 该用户的个人规则
+sites/<企业>/users/<login>/audit.log          该用户的审计（0600，5MB 轮转 .1）
 ```
 
 ## 三层优先级（高 → 低）
@@ -71,9 +72,9 @@ audit.log       审计（0600），超 5MB 自动轮转为 audit.log.1（只留�
 ```
 ~/.redmine-suite/
   config.json                     ← profiles.<name>={url,...}（非敏感，所有人的地址都在这）
-  rules.json                      ← 企业规则（当前实例；换企业再改）
   sites/
     tsysmart-com-8080-redmine/    ← 企业（由网址折成；换实例就多一个目录）
+      rules.json                  ← 该企业的必填规则（工时/流转/建单）
       certs/client.pem            ← 该企业共用证书（CA / mTLS 客户端证书）
       cache/cache-<host>-status.json        ← 实例级枚举：状态/跟踪器/优先级/活动/自定义字段
       users/
@@ -86,7 +87,7 @@ audit.log       审计（0600），超 5MB 自动轮转为 audit.log.1（只留�
 ```
 
 - 升级自 2.17/2.18：首次运行自动搬迁，**验证凭据仍能解密**才把旧位置改名 `*.pre-2.18.bak → *.pre-2.19.bak` 保留；失败搬回去继续用旧路径
-- 实例级枚举缓存会从用户目录上提到企业目录（多人只留一份）；证书同理，`config.json` 里的 `client_cert`/`client_key`/`ca_bundle` 绝对路径会一起改写
+- 企业规则 `rules.json` 与实例枚举缓存一起上提到企业目录（换实例就是另一份规则）；证书同理，`config.json` 里的 `client_cert`/`client_key`/`ca_bundle` 绝对路径会一起改写
 - Linux/无凭据库时仍是**明文 JSON + 0600**，每人一个文件；要更强隔离用独立 OS 账号或独立 `REDMINE_SUITE_HOME`
 - 换身份不改文件：命令带 `--profile <login>`；`--as` 是管理员代查，不是换身份
 - 删身份：`RMX config rm --profile <名字>` 只删配置与保险箱条目，`sites/<企业>/users/<名字>/` 的缓存/审计会留下，需要时手工删

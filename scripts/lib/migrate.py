@@ -57,6 +57,7 @@ def maybe_migrate(profile: str) -> None:
     try:
         moved += _flatten_217_to_users()
         moved += _users_to_sites()
+        _move_site_rules()
         _split_instance_cache()
         _dedupe_certs()
         _mark_done(moved)
@@ -157,6 +158,27 @@ def _verify_secret(profile: str) -> bool:
     except Exception:
         return False
     return bool(cred and cred.get("api_key"))
+
+
+# ------------------------------------------------------------ 企业规则：随企业存放
+
+def _move_site_rules() -> None:
+    """<home>/rules.json 属于「当时配置的那个实例」，搬到该企业目录（不覆盖已有）。"""
+    root = config.home_dir()
+    legacy = root / "rules.json"
+    if not legacy.is_file():
+        return
+    target_site = config.profile_site("default")
+    dest = target_site / "rules.json"
+    try:
+        if dest.exists():
+            legacy.rename(root / ("rules.json" + BACKUP_SUFFIX))
+            return
+        target_site.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(legacy, dest)
+        legacy.rename(root / ("rules.json" + BACKUP_SUFFIX))
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------ 第三步：枚举缓存上提到企业级
