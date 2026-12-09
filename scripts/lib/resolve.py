@@ -40,7 +40,30 @@ SCHEMA = 2
 TTLS = {k: 3600 for k in ("tracker", "status", "priority", "activity", "custom_field",
                           "query", "project", "group", "user", "members", "proj")}
 TTL = 3600
-AGENT_TTL = 7 * 24 * 3600
+AGENT_TTL_DAYS_DEFAULT = 7
+AGENT_TTL = AGENT_TTL_DAYS_DEFAULT * 24 * 3600   # 兼容旧引用（默认值）
+
+
+def agent_ttl_days() -> float:
+    """Agent 侧可接受的天数：config.json 里 profile.agent_cache_days，默认 7。
+
+    这个值只影响「提醒/展示」，不影响 rmx 自己取数（rmx 固定 1 小时）。
+    Agent 看到 cache status 里的年龄和这个阈值，自行决定要不要让用户刷新。
+    """
+    days = AGENT_TTL_DAYS_DEFAULT
+    try:
+        raw = json.loads((_home() / "config.json").read_text(encoding="utf-8"))
+        prof = (raw.get("profiles") or {}).get(os.environ.get("REDMINE_PROFILE") or "default") or {}
+        v = prof.get("agent_cache_days")
+        if v not in (None, ""):
+            days = float(v)
+    except (OSError, ValueError, TypeError):
+        pass
+    return days
+
+
+def agent_ttl() -> int:
+    return int(agent_ttl_days() * 86400)
 
 # agent 可以直接 Read 的缓存清单：kind -> 说明
 CACHE_KINDS = {
@@ -423,7 +446,7 @@ def cache_entries(client) -> list:
         path = _cache_file(client, kind)
         item = {"kind": kind, "desc": desc, "path": str(path),
                 "exists": path.exists(), "count": None, "age_s": None,
-                "ttl_s": _ttl(kind), "agent_ttl_s": AGENT_TTL,
+                "ttl_s": _ttl(kind), "agent_ttl_s": agent_ttl(),
                 "stale": None, "agent_stale": None}
         if path.exists():
             try:
@@ -431,7 +454,7 @@ def cache_entries(client) -> list:
                 item["count"] = len(raw.get("items") or [])
                 item["age_s"] = int(now - raw.get("ts", 0))
                 item["stale"] = item["age_s"] > _ttl(kind)
-                item["agent_stale"] = item["age_s"] > AGENT_TTL
+                item["agent_stale"] = item["age_s"] > agent_ttl()
             except (OSError, ValueError):
                 item["stale"] = True
         out.append(item)
@@ -441,14 +464,14 @@ def cache_entries(client) -> list:
         pid = path.stem.rsplit("-", 1)[-1]
         item = {"kind": f"proj-{pid}", "desc": f"项目 {pid} 配置包",
                 "path": str(path), "exists": True, "count": None, "age_s": None,
-                "ttl_s": _ttl("proj"), "agent_ttl_s": AGENT_TTL,
+                "ttl_s": _ttl("proj"), "agent_ttl_s": agent_ttl(),
                 "stale": None, "agent_stale": None}
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             item["count"] = len(raw.get("items") or [])
             item["age_s"] = int(now - raw.get("ts", 0))
             item["stale"] = item["age_s"] > _ttl("proj")
-            item["agent_stale"] = item["age_s"] > AGENT_TTL
+            item["agent_stale"] = item["age_s"] > agent_ttl()
         except (OSError, ValueError):
             item["stale"] = True
         out.append(item)
@@ -456,14 +479,14 @@ def cache_entries(client) -> list:
         pid = path.stem.rsplit("-", 1)[-1]
         item = {"kind": f"members-{pid}", "desc": f"项目 {pid} 成员",
                 "path": str(path), "exists": True, "count": None, "age_s": None,
-                "ttl_s": _ttl("members"), "agent_ttl_s": AGENT_TTL,
+                "ttl_s": _ttl("members"), "agent_ttl_s": agent_ttl(),
                 "stale": None, "agent_stale": None}
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             item["count"] = len(raw.get("items") or [])
             item["age_s"] = int(now - raw.get("ts", 0))
             item["stale"] = item["age_s"] > _ttl("members")
-            item["agent_stale"] = item["age_s"] > AGENT_TTL
+            item["agent_stale"] = item["age_s"] > agent_ttl()
         except (OSError, ValueError):
             item["stale"] = True
         out.append(item)

@@ -132,7 +132,7 @@ RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
 | 使用方 | 门限 | 说明 |
 |---|---|---|
 | `rmx` 命令自己取数 | **1 小时** | 命令要「现在」的数据；超过 1h 下次调用自动重取 |
-| Agent 直接 Read 缓存 | **7 天** | 看的是实例配置，7 天内足够稳；不必跟着 1h 节奏刷 |
+| Agent 直接 Read 缓存 | **7 天（可配）** | 看的是实例配置，7 天内足够稳；不必跟着 1h 节奏刷 |
 
 也就是说：同一份文件，`rmx` 觉得过期了会去重取并原地覆盖，Agent 手里那份最多能用到 7 天。文件永远在磁盘上，不会被删。
 
@@ -145,7 +145,15 @@ RMX profile refresh       # 立刻把这 7 类重抓一遍（管理员刚改过�
 
 - `custom_field` 缓存里有 `is_required`、`field_format`、`possible_values`（含中文 label，如 `17=内部`），判断「该填什么」看它
 - `role` 需要管理员权限，普通账号抓不到就留空，不影响其它项
-- 超过 7 天，`doctor` 与 `rules show` 会提醒一次（只是提醒，不阻断）
+- 超过阈值，`doctor` 与 `rules show` 会提醒一次（只是提醒，不阻断）
+
+**阈值是给 Agent 看的，不是 rmx 的硬门限**——rmx 永远 1 小时取数，Agent 看到年龄和阈值自己决定要不要刷新：
+
+```bash
+RMX config update --agent-cache-days 14   # 改成 14 天
+RMX config update --clear-agent-cache-days  # 回到默认 7 天
+RMX cache status --md     # 「Agent 可读」列会显示 14天内可用 / 过期
+```
 
 ## 怎么改
 

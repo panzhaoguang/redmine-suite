@@ -6,7 +6,7 @@
 
 两个阈值（对所有类型一致，不按类型分档）：
   rmx 自己取数    1 小时（lib/resolve.TTL）：命令要当前数据，过期就重取
-  Agent 直接 Read 7 天（lib/resolve.AGENT_TTL）：看的是实例配置，7 天内足够稳
+  Agent 直接 Read N 天（默认 7，可配 agent_cache_days）：看的是实例配置，够稳即可
 
 本文件由 AI 生成（2.16.2），需人工复核。
 """
@@ -131,7 +131,7 @@ def status(client=None, host: str | None = None) -> dict:
                  "possible_values": [{"value": str(v.get("value")), "label": v.get("label")}
                                      for v in (f.get("possible_values") or [])]}
                 for f in (items or []) if f.get("is_required", f.get("required"))]
-    days = int(r.AGENT_TTL / 86400.0)
+    days = r.agent_ttl_days()
     return {
         "configured": not missing,
         "path": str(_path()),

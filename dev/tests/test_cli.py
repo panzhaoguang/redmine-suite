@@ -263,6 +263,32 @@ class TestInstanceRules(unittest.TestCase):
         stale = parse_out(run_rmx(["profile", "show", "--json"], env_extra=env))["data"]
         self.assertTrue(stale["stale"])
 
+    def test_agent_cache_days_configurable(self):
+        """Agent 侧阈值可配：config update --agent-cache-days / --clear 恢复默认。"""
+        from lib import resolve as resolvelib
+        home = tempfile.mkdtemp(prefix="rmx-attl-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        out = parse_out(run_rmx(["config", "update", "--agent-cache-days", "14",
+                                 "--json"], env_extra=env))["data"]
+        self.assertEqual(out["changed"]["agent_cache_days"], 14)
+        old = os.environ.get("REDMINE_SUITE_HOME")
+        os.environ["REDMINE_SUITE_HOME"] = home
+        try:
+            self.assertEqual(resolvelib.agent_ttl_days(), 14.0)
+        finally:
+            if old is None:
+                os.environ.pop("REDMINE_SUITE_HOME", None)
+            else:
+                os.environ["REDMINE_SUITE_HOME"] = old
+        run_rmx(["config", "update", "--clear-agent-cache-days", "--json"], env_extra=env)
+        os.environ["REDMINE_SUITE_HOME"] = home
+        try:
+            self.assertEqual(resolvelib.agent_ttl_days(), 7)
+        finally:
+            os.environ.pop("REDMINE_SUITE_HOME", None)
+        # rmx 自己的取数阈值不受影响
+        self.assertTrue(all(v == 3600 for v in resolvelib.TTLS.values()))
+
     def test_cache_ttl_uniform(self):
         """所有缓存类型同一套阈值：rmx 1 小时，Agent 7 天。"""
         from lib import resolve as resolvelib

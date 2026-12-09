@@ -273,7 +273,23 @@ def cmd_config_update(args) -> int:
                                hint="示例：+08:00 / UTC+8 / 8 / -05:00", exit_code=EXIT_USAGE)
         prof["server_tz"] = tzlib.format_offset(off)
         changed["server_tz"] = prof["server_tz"]
-    # mTLS 客户端证书
+        # Agent 侧缓存可接受天数（只影响提醒，不影响 rmx 取数）
+    if getattr(args, "clear_agent_cache_days", False):
+        nodefault = prof.pop("agent_cache_days", None)
+        changed["agent_cache_days"] = None
+        del nodefault
+    elif getattr(args, "agent_cache_days", None) is not None:
+        try:
+            v = float(args.agent_cache_days)
+        except (TypeError, ValueError):
+            v = -1
+        if v <= 0 or v > 365:
+            raise RedmineError("BAD_ARGUMENTS",
+                               f"--agent-cache-days 需在 1~365 之间，收到: {args.agent_cache_days}",
+                               exit_code=EXIT_USAGE)
+        prof["agent_cache_days"] = int(v) if v == int(v) else v
+        changed["agent_cache_days"] = prof["agent_cache_days"]
+# mTLS 客户端证书
     if cc_clear:
         prof.pop("client_cert", None)
         prof.pop("client_key", None)

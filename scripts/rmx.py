@@ -208,6 +208,10 @@ def build_parser() -> argparse.ArgumentParser:
                     action="store_true", help="清除默认项目")
     pu.add_argument("--server-tz",
                     help="Redmine 服务器时区，决定 spent_on 的「今天」：+08:00 / UTC+8 / 8")
+    pu.add_argument("--agent-cache-days", dest="agent_cache_days", type=float,
+                    help="Agent 直接读缓存可接受的天数（默认 7；只影响提醒，rmx 仍按 1 小时取数）")
+    pu.add_argument("--clear-agent-cache-days", dest="clear_agent_cache_days",
+                    action="store_true", help="恢复默认 7 天")
     pu.add_argument("--clear-server-tz", dest="clear_server_tz", action="store_true",
                     help="清除服务器时区记录（退回本地日期口径）")
     pu.set_defaults(func=cmd_config_update)
