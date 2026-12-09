@@ -575,17 +575,6 @@ class TestProjectBundle(unittest.TestCase):
         self.assertTrue(out["data"])
         self.assertIn("name", out["data"][0])
 
-    def test_bookmark_add_list_filter(self):
-        home = tempfile.mkdtemp(prefix="rmx-bm-")
-        env = dict(online(), REDMINE_SUITE_HOME=home)
-        run_rmx(["project", "bookmark", "add", "1", "--json"], env_extra=env)
-        out = parse_out(run_rmx(["project", "bookmark", "list", "--json"], env_extra=env))
-        self.assertEqual([r["id"] for r in out["data"]], [1])
-        lst = parse_out(run_rmx(["project", "list", "--bookmarked", "--json"], env_extra=env))
-        self.assertEqual([p["id"] for p in lst["data"]], [1])
-        run_rmx(["project", "bookmark", "rm", "1", "--json"], env_extra=env)
-        out2 = parse_out(run_rmx(["project", "bookmark", "list", "--json"], env_extra=env))
-        self.assertEqual(out2["data"], [])
 
 
 class TestResolve(unittest.TestCase):

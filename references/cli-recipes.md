@@ -38,13 +38,9 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 ```bash
 RMX project info 160 --md          # 基础信息 + 跟踪器 + 模块 + 分类 + 成员 + 版本（缓存 1h）
 RMX project info 160 --section members --jq 'length'
-RMX project bookmark add 160       # 本地书签
-RMX project list --bookmarked      # 只看书签项目
-RMX project bookmark list / rm 160
 ```
 
 - `proj-<id>` 缓存文件含六类数据，`project members`、`project versions` 共用它，避免重复请求
-- 书签存在 `~/.redmine-suite/bookmarks.json`（按服务器分组）：Redmine 自带书签存用户偏好、无 REST API，所以 CLI 自建一份
 
 ## 批量改状态
 

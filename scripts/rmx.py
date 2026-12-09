@@ -904,53 +904,6 @@ def cmd_me(args) -> int:
     return EXIT_OK
 
 
-def _bookmarks_path() -> Path:
-    d = Path(os.environ.get("REDMINE_SUITE_HOME") or (Path.home() / ".redmine-suite"))
-    d.mkdir(parents=True, exist_ok=True)
-    return d / "bookmarks.json"
-
-
-def _load_bookmarks() -> dict:
-    try:
-        return json.loads(_bookmarks_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def _save_bookmarks(data: dict) -> None:
-    _bookmarks_path().write_text(json.dumps(data, ensure_ascii=False, indent=2),
-                                 encoding="utf-8")
-
-
-def bookmarked_ids(client) -> list:
-    return [int(x) for x in _load_bookmarks().get(getattr(client, "base_url", ""), [])]
-
-
-def cmd_project_bookmark(args) -> int:
-    """本地书签（Redmine 自己的书签存在用户偏好里，没有 API，这里单独维护一份）。"""
-    client, cfg = make_client(args)
-    key = getattr(client, "base_url", "")
-    store = _load_bookmarks()
-    ids = [int(x) for x in store.get(key, [])]
-    if args.bookmark_cmd == "list":
-        names = {p.get("id"): p.get("name") for p in resolvelib.project_items(client)}
-        rows = [{"id": i, "name": names.get(i)} for i in ids]
-        emit(args, rows, {"total": len(rows), "source": "local"})
-        return EXIT_OK
-    pid = resolvelib.resolve_project(client, args.project)
-    if args.bookmark_cmd == "add":
-        if pid not in ids:
-            ids.append(pid)
-        action = "added"
-    else:
-        ids = [i for i in ids if i != pid]
-        action = "removed"
-    store[key] = ids
-    _save_bookmarks(store)
-    emit(args, {"action": action, "id": pid, "bookmarks": ids})
-    return EXIT_OK
-
-
 PROJECT_LIST_FIELDS = ["id", "identifier", "name", "status", "parent", "updated_on"]
 
 
@@ -972,10 +925,6 @@ def cmd_project_list(args) -> int:
         projects = data.get("projects", [])
         meta = {"total": data.get("total_count"), "returned": len(projects)}
     audit_call(args, client, "GET", "/projects.json", params, t0=t0)
-    if getattr(args, "bookmarked", False):
-        keep = set(bookmarked_ids(client))
-        projects = [p for p in projects if p.get("id") in keep]
-        meta = dict(meta, bookmarked_only=True, returned=len(projects))
     if not getattr(args, "full", False):
         projects = output.restrict_fields(projects, PROJECT_LIST_FIELDS)
         meta = dict(meta, summary_projection=True, fields=PROJECT_LIST_FIELDS)
@@ -2587,7 +2536,6 @@ def build_parser() -> argparse.ArgumentParser:
     p1.add_argument("--include")
     p1.add_argument("--limit", type=int, help="取前 N 条（默认 25）")
     p1.add_argument("--all", action="store_true", help="翻页拉全量（项目多时体积大）")
-    p1.add_argument("--bookmarked", action="store_true", help="只看本地书签项目")
     p1.set_defaults(func=cmd_project_list)
     p2 = psub.add_parser("show")
     p2.add_argument("id", help="项目 id 或 identifier")
@@ -2597,16 +2545,6 @@ def build_parser() -> argparse.ArgumentParser:
     pinfo.add_argument("id", help="项目 id / identifier / 名称")
     pinfo.add_argument("--section", help="只取一段：basic/trackers/modules/categories/members/versions")
     pinfo.set_defaults(func=cmd_project_info)
-    pbk = psub.add_parser("bookmark", help="本地书签：list / add / rm（Redmine 自带书签无 API）")
-    pbsub = pbk.add_subparsers(dest="bookmark_cmd")
-    b1 = pbsub.add_parser("list")
-    b1.set_defaults(func=cmd_project_bookmark)
-    b2 = pbsub.add_parser("add")
-    b2.add_argument("project")
-    b2.set_defaults(func=cmd_project_bookmark)
-    b3 = pbsub.add_parser("rm")
-    b3.add_argument("project")
-    b3.set_defaults(func=cmd_project_bookmark)
     ppu = psub.add_parser("update", help="修改项目基本信息（PUT /projects/:id.json，需管理权限）")
     ppu.add_argument("id", help="项目 id")
     ppu.add_argument("--name")
@@ -2934,7 +2872,7 @@ def main(argv=None) -> int:
     args.rmx_cmd = args.cmd
     # 子命令名细化（config init 等）
     for attr in ("config_cmd", "project_cmd", "issue_cmd", "time_cmd",
-                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd", "query_cmd", "cache_cmd", "bookmark_cmd"):
+                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd", "query_cmd", "cache_cmd"):
         if getattr(args, attr, None):
             args.rmx_cmd = f"{args.cmd} {getattr(args, attr)}"
     try:
