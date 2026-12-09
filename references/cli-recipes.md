@@ -14,6 +14,7 @@
 - 名称 → id：只取需要的
 - 按部门/群组查耗时
 - 本地缓存与刷新
+- 工作流（观测）
 - 企业必填规则（rules.json）
 - 时区与「服务器今天」
 - 已存查询（自定义 filter）
@@ -132,6 +133,16 @@ RMX --refresh issue list ...        # 单次绕过缓存
 - `RMX project update` 成功会清项目缓存；解析失败自动刷新一次，新建项目/查询后立刻可用
 - 缓存只服务名称解析，任何读写仍走服务器；不确定是否最新就 `--refresh`
 
+## 工作流（观测）
+
+```bash
+RMX meta workflow --md                 # 跟踪器 + 当前状态 → 可去状态（本账号视角）
+RMX meta workflow --tracker 任务 --md
+```
+
+- 完整工作流矩阵没有 REST 端点（`/workflows.json` → 403），只能靠 `allowed_statuses` 观测积累
+- 记录在 `cache/wf-<host>.json`，超过 24h 标过期
+
 ## 企业必填规则（rules.json）
 
 ```bash
@@ -140,7 +151,8 @@ RMX rules init          # 写入本实例默认规则（已存在需 --force）
 RMX rules path          # rules.json 路径
 ```
 
-- 报工缺 issue/备注、流转缺必填字段时，本地直接报 `RULE_VIOLATION`（退出码 6），不发请求
+- 报工缺 issue/活动/备注、流转缺必填字段时，本地直接报 `RULE_VIOLATION`（退出码 6），不发请求
+- 当天合计超 `limits.daily_hours`（默认 12）只进 `meta.warnings`，不阻断
 - 流转可顺带补字段：`--assignee` / `--start-date` / `--due-date` / `--cf <id>=<值>`
 - 删掉 rules.json 即关闭本地预校验；内容与含义见 `references/instance-rules.md`
 

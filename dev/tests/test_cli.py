@@ -79,7 +79,7 @@ class TestInstanceRules(unittest.TestCase):
         out = parse_out(run_rmx(["rules", "init", "--json"], env_extra=env))["data"]
         self.assertTrue(out["written"])
         self.assertIn("已排期", out["rules"]["transitions"])
-        self.assertEqual(out["rules"]["time_log"]["require"], ["issue", "comment"])
+        self.assertEqual(out["rules"]["time_log"]["require"], ["issue", "activity", "comment"])
         again = parse_out(run_rmx(["rules", "init", "--json"], env_extra=env))
         self.assertFalse(again["data"]["written"])
         self.assertTrue(again["meta"]["warnings"])
@@ -92,9 +92,55 @@ class TestInstanceRules(unittest.TestCase):
                     env_extra=env)
         self.assertEqual(p.returncode, 6, p.stderr)
         self.assertEqual(parse_err(p)["error"]["code"], "RULE_VIOLATION")
-        ok = run_rmx(["time", "log", "--issue", "1", "--hours", "2",
+        ok = run_rmx(["time", "log", "--issue", "1", "--hours", "2", "--activity", "开发",
                       "--comment", "联调", "--dry-run", "--json"], env_extra=env)
         self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_time_log_requires_activity(self):
+        """本实例活动必填：缺 --activity 在本地就被拦。"""
+        home = tempfile.mkdtemp(prefix="rmx-rules4-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["rules", "init", "--json"], env_extra=env)
+        p = run_rmx(["time", "log", "--issue", "1", "--hours", "2",
+                     "--comment", "联调", "--dry-run", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 6, p.stderr)
+        self.assertIn("活动", parse_err(p)["error"]["message"])
+        ok = run_rmx(["time", "log", "--issue", "1", "--hours", "2", "--activity", "开发",
+                      "--comment", "联调", "--dry-run", "--json"], env_extra=env)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_daily_limit_warning_not_blocking(self):
+        """超过单日上限只提醒不阻断：mock 里 me(10) 当天已有 8h + 1.5h。"""
+        home = tempfile.mkdtemp(prefix="rmx-rules5-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["rules", "init", "--json"], env_extra=env)
+        p = run_rmx(["time", "log", "--issue", "1", "--hours", "3", "--activity", "开发",
+                     "--comment", "加班", "--dry-run", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        warns = parse_out(p)["meta"].get("warnings") or []
+        self.assertTrue(any("单日上限" in w for w in warns), warns)
+
+    def test_dedupe_ignores_same_activity_different_comment(self):
+        """备注可以不同：同活动同工时但备注不同，不算重复。"""
+        # mock 静态数据里 issue 1 / me / 8h / 开发 / 备注空
+        hit = run_rmx(["time", "log", "--issue", "1", "--hours", "8", "--activity", "开发",
+                       "--dedupe", "--yes", "--json"], env_extra=online())
+        self.assertEqual(hit.returncode, 0, hit.stderr)
+        self.assertTrue(parse_out(hit)["data"].get("skipped"), "完全一致应判重")
+        miss = run_rmx(["time", "log", "--issue", "1", "--hours", "8", "--activity", "开发",
+                        "--comment", "另一件事", "--dedupe", "--yes", "--json"], env_extra=online())
+        self.assertFalse(parse_out(miss)["data"].get("skipped"), "备注不同不应判重")
+
+    def test_workflow_snapshot_recorded(self):
+        """流转前的 allowed_statuses 会落成本地流转图。"""
+        home = tempfile.mkdtemp(prefix="rmx-wf-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        # 用 update --status 触发（不改规则的话不会拦），先写空规则关闭校验
+        (Path(home) / "rules.json").write_text('{"version":1}', encoding="utf-8")
+        run_rmx(["issue", "transition", "1", "--to", "2", "--dry-run", "--json"], env_extra=env)
+        out = parse_out(run_rmx(["meta", "workflow", "--json"], env_extra=env))["data"]
+        self.assertTrue(out["edges"], "应记录到至少一条流转边")
+        self.assertIn("file", out)
 
     def test_rules_engine_semantics(self):
         """五要素口径：payload 或当前对象有值即算满足。"""

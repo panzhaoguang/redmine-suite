@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
-from lib import resolve as resolvelib, rules as ruleslib
+from lib import resolve as resolvelib, rules as ruleslib, workflow as workflowlib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -359,6 +359,8 @@ def cmd_issue_transition(args) -> int:
     audit_call(args, client, "GET", f"/issues/{args.id}.json", {"include": "allowed_statuses"}, t0=t0)
     issue = (data or {}).get("issue", {})
     allowed = issue.get("allowed_statuses", [])
+    if allowed:
+        workflowlib.record(client, issue)
     # 解析目标状态：id 或名称
     target_id = None
     if str(args.to).isdigit():
@@ -410,6 +412,8 @@ def _transition_batch(client, args, ids) -> int:
             continue
         issue = data.get("issue", {}) or {}
         allowed = issue.get("allowed_statuses") or []
+        if allowed:
+            workflowlib.record(client, issue)
         target = None
         if str(args.to).isdigit():
             tid = int(args.to)

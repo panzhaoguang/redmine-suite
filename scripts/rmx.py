@@ -480,6 +480,9 @@ def build_parser() -> argparse.ArgumentParser:
         mk.add_argument("--refresh", action="store_true",
                         help="刷新本地名称解析缓存（默认缓存 1 小时）")
         mk.set_defaults(func=cmd_meta, meta_kind=kind)
+    mk = psub.add_parser("workflow", help="观测到的流转图（本地缓存，按跟踪器）")
+    mk.add_argument("--tracker", help="只看某个跟踪器：id 或名称")
+    mk.set_defaults(func=cmd_meta, meta_kind="workflow")
     mk = psub.add_parser("timezone", help="客户端/服务器时区与「服务器今天」口径")
     mk.set_defaults(func=cmd_meta, meta_kind="timezone")
 

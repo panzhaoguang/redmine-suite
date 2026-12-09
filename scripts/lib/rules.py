@@ -12,7 +12,7 @@
 结构：
   {
     "version": 1,
-    "time_log": {"require": ["issue", "comment"]},
+    "time_log": {"require": ["issue", "activity", "comment"]},
     "transitions": {
       "已排期": {"require": ["assigned_to", "start_date", "due_date"]},
       "已解决": {"require": ["custom_field:30", "custom_field:25"]}
@@ -32,13 +32,15 @@ RULES_FILE = "rules.json"
 DEFAULT_RULES = {
     "version": 1,
     "note": "企业与实例相关：改这里即可，保存后下一次调用立即生效；删除本文件则关闭本地预校验",
-    "time_log": {"require": ["issue", "comment"]},
+    "time_log": {"require": ["issue", "activity", "comment"]},
     "transitions": {
         "已排期": {"require": ["assigned_to", "start_date", "due_date"]},
         "已解决": {"require": ["custom_field:30", "custom_field:25"]},
     },
+    "limits": {"daily_hours": 12},
     "labels": {
         "issue": "issue（问题）",
+        "activity": "活动（activity，如 开发/测试）",
         "comment": "备注（comments）",
         "assigned_to": "指派人",
         "start_date": "开始日期",
@@ -109,6 +111,9 @@ def check_time_log(te: dict, rules: dict | None) -> list[str]:
         if key == "issue":
             if not te.get("issue_id"):
                 missing.append(_label(rules, "issue"))
+        elif key == "activity":
+            if not te.get("activity_id"):
+                missing.append(_label(rules, "activity"))
         elif key == "comment":
             if not str(te.get("comments") or "").strip():
                 missing.append(_label(rules, "comment"))
@@ -116,6 +121,17 @@ def check_time_log(te: dict, rules: dict | None) -> list[str]:
             if not te.get("hours"):
                 missing.append(_label(rules, "hours"))
     return missing
+
+
+def daily_limit(rules: dict | None) -> float | None:
+    """企业规定的单日工时上限（小时）；未配置返回 None。"""
+    if not rules:
+        return None
+    try:
+        v = (rules.get("limits") or {}).get("daily_hours")
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def check_transition(target_name: str, current: dict, payload: dict,

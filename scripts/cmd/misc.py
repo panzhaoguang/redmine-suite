@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, tz as tzlib
-from lib import resolve as resolvelib, rules as ruleslib
+from lib import resolve as resolvelib, rules as ruleslib, workflow as workflowlib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -374,6 +374,17 @@ def cmd_query_list(args) -> int:
     return EXIT_OK
 def cmd_meta(args) -> int:
     client, cfg = make_client(args)
+    if getattr(args, "meta_kind", None) == "workflow":
+        snap = workflowlib.snapshot(client, getattr(args, "tracker", None))
+        rows = []
+        for e in snap["edges"]:
+            rows.append([e["tracker"]["name"], e["from"]["name"],
+                         "、".join(t["name"] for t in e["to"]) or "（无）",
+                         "过期" if e.get("stale") else "新"])
+        emit(args, snap,
+             md=output.md_table(["跟踪器", "当前状态", "可流转到", "新鲜度"], rows,
+                                "工作流（观测）") if args.md else None)
+        return EXIT_OK
     if getattr(args, "meta_kind", None) == "timezone":
         snap = tzlib.status(cfg)
         emit(args, snap,

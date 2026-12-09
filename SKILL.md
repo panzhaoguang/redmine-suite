@@ -54,7 +54,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 | 删除 | `RMX issue delete 123 --yes` · `RMX time delete 54298 --yes` · `RMX attachments delete 1186 --yes` |
 | 其他端点兜底 | `RMX raw --path /issue_statuses.json` |
 
-**本实例必填（先看再动手，改由管理员改 `rules.json`）**：报工必须带 `--issue` 与 `--comment`；改「已排期」必须同时给 `--assignee --start-date --due-date`；改「已解决」必须给 `--cf 30=<A|B|C>`（评分）与 `--cf 25=<用户id>`（审核人）；建单带 `--cf 2=17`（来源，内部）或 `16`（外部）。缺项由本地 `RULE_VIOLATION` 拦下，不发请求。细节见 `references/instance-rules.md`。
+**本实例必填（先看再动手，改由管理员改 `rules.json`）**：报工必须带 `--issue`、`--activity` 与 `--comment`；改「已排期」必须同时给 `--assignee --start-date --due-date`；改「已解决」必须给 `--cf 30=<A|B|C>`（评分）与 `--cf 25=<用户id>`（审核人）；建单带 `--cf 2=17`（来源，内部）或 `16`（外部）。缺项由本地 `RULE_VIOLATION` 拦下；当天合计超 12h 只在 `meta.warnings` 提醒、不阻断（真加班照样能记）。细节见 `references/instance-rules.md`。
 
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes，非交互加 `--yes`）→ 审计日志。
 
@@ -90,6 +90,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 部门维度：Redmine 没有「部门」字段，部门通常是**群组**。`time list --group <名称|id>` 会取群组成员逐个查同一时间窗再合并去重，`meta` 给 `members/hours_total/group_id`；必须带 `--from/--to` 或 `--spent-on`，否则报 `RANGE_REQUIRED`
 - **时区口径**：`spent_on` 的「今天」按**服务器时区**算，不按客户端。首次确认服务器时区后固定下来：`rmx config update --server-tz +08:00`；随时核对用 `rmx meta timezone`（客户端/服务器各自时区与日期、是否同日）。未配置时按本地日期并在 `doctor` 里 warn；两边不同日时，涉及 `spent_on` 的写入请显式带 `--spent-on`
 - **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/cache/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
+- **状态/跟踪器/工作流本地化**：状态与跟踪器走枚举缓存（`~/.redmine-suite/cache/cache-<host>-{status,tracker}.json`，可直接 Read）；工作流**没有 REST 端点**，改为观测式缓存 `wf-<host>.json`——每次流转取到的 `allowed_statuses` 记成「跟踪器+当前状态 → 可去状态」，用 `RMX meta workflow --md` 查看
 - **项目配置包**：`project info` 一次抓齐基础信息/跟踪器/模块/分类/成员/版本存 `cache-<host>-proj-<id>.json`（1h），`project members`、`project versions` 都读它，不再各自发请求
 - **缓存寿命统一 1 小时**（项目 / 查询 / 群组 / 用户 / 成员 / 枚举同一阈值）：1h 内命中直接省一次请求，超时下次调用自动重取，不需要手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效
 - 定时/批量场景用 `RMX cache sync --if-stale`：只刷过期的，没变化就一次请求都不发

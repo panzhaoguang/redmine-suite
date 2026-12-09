@@ -186,8 +186,16 @@ def cmd_time_log(args) -> int:
                                "确实要记两条请去掉 --dedupe"]})
             audit_call(args, client, "POST", path, ok=True, status="skipped")
             return EXIT_OK
+    day = te.get("spent_on") or tzlib.server_today(cfg or {})[0]
+    day = day.isoformat() if hasattr(day, "isoformat") else str(day)
+    try:
+        _rules = ruleslib.load()
+    except ValueError:
+        _rules = None
+    day_warnings = _warn_daily_limit(_rules, day, _daily_hours(client, cfg, day), te["hours"])
     if args.dry_run:
-        emit(args, {"dry_run": True, "method": "POST", "path": path, "payload": payload})
+        emit(args, {"dry_run": True, "method": "POST", "path": path, "payload": payload},
+             {"warnings": day_warnings} if day_warnings else None)
         audit_call(args, client, "POST", path, ok=True, dry_run=True)
         return EXIT_OK
     summary = f"报工 {te['hours']}h → {'issue ' + str(te['issue_id']) if args.issue else 'project ' + str(te['project_id'])}"
@@ -200,7 +208,8 @@ def cmd_time_log(args) -> int:
     if not te.get("spent_on") and created.get("spent_on"):
         tzlib.record_observed(created["spent_on"], source="time-log")
     emit(args, {"id": created.get("id"), "hours": created.get("hours"),
-                "spent_on": created.get("spent_on")})
+                "spent_on": created.get("spent_on")},
+         {"warnings": day_warnings} if day_warnings else None)
     return EXIT_OK
 def _time_log_batch(args) -> int:
     """一次写多条工时（日报通常十几条，逐条跑命令既慢又容易漏）。"""
@@ -251,7 +260,16 @@ def _time_log_batch(args) -> int:
     confirm_or_exit(args, f"批量报工 {len(plan)} 条")
     dedupe = args.dedupe if args.dedupe is not None else True   # 批量默认查重
     results, t0 = [], time.time()
+    try:
+        _rules = ruleslib.load()
+    except ValueError:
+        _rules = None
+    _day_totals: dict = {}
     for i, te in enumerate(plan):
+        _d = te.get("spent_on") or str(tzlib.server_today(cfg or {})[0])
+        _d = _d.isoformat() if hasattr(_d, "isoformat") else str(_d)
+        if _d not in _day_totals:
+            _day_totals[_d] = _daily_hours(client, cfg, _d)
         if dedupe:
             dup = _find_duplicate_time_entry(client, te, cfg)
             if dup:
@@ -259,6 +277,7 @@ def _time_log_batch(args) -> int:
                 continue
         try:
             data = client.request("POST", "/time_entries.json", body={"time_entry": te})
+            _day_totals[_d] = _day_totals.get(_d, 0.0) + (num.parse_hours(te.get("hours")) or 0.0)
             created = (data or {}).get("time_entry", {})
             results.append({"index": i, "id": created.get("id"),
                             "hours": created.get("hours"),
@@ -268,13 +287,43 @@ def _time_log_batch(args) -> int:
     audit_call(args, client, "POST", "/time_entries.json", t0=t0)
     failed = [r for r in results if r.get("ok") is False]
     skipped = [r for r in results if r.get("skipped")]
+    _warns = []
+    for _d, _tot in _day_totals.items():
+        _warns += _warn_daily_limit(_rules, _d, _tot, 0.0)
     emit(args, results, {"total": len(plan), "written": len(plan) - len(failed) - len(skipped),
-                         "skipped": len(skipped), "failed": len(failed)})
+                         "skipped": len(skipped), "failed": len(failed),
+                         **({"warnings": _warns} if _warns else {})})
     if failed:
         raise RedmineError("BATCH_PARTIAL", f"{len(failed)} 条写入失败",
                            hint="看 data 里的 code/message；失败的可以修正后单独重试",
                            exit_code=errmod.EXIT_INVALID)
     return EXIT_OK
+def _daily_hours(client, cfg, day, include_id=None) -> float:
+    """当天已记工时合计（含代报时指定的人），用于超限提醒。"""
+    params = {"spent_on": day, "limit": 100, "user_id": "me"}
+    try:
+        data = client.get("/time_entries.json", params) or {}
+    except RedmineError:
+        return 0.0
+    total = 0.0
+    for e in data.get("time_entries", []):
+        if include_id is not None and e.get("id") == include_id:
+            continue
+        total += num.parse_hours(e.get("hours")) or 0.0
+    return total
+
+
+def _warn_daily_limit(rules, day: str, existing: float, adding: float) -> list[str]:
+    """超过企业单日上限只提醒，不阻断（真实存在的加班要能记）。"""
+    limit = ruleslib.daily_limit(rules)
+    if limit is None:
+        return []
+    if existing + adding > limit:
+        return [f"当天已记 {existing:g}h，再加 {adding:g}h 共 {existing + adding:g}h，"
+                f"超过企业单日上限 {limit:g}h；确认无误可继续提交"]
+    return []
+
+
 def _check_time_rules(te: dict) -> None:
     """按 rules.json 做本地必填预校验，避免发出注定 422 的请求。"""
     try:
@@ -311,10 +360,11 @@ def _find_duplicate_time_entry(client, te, cfg):
     for e in data.get("time_entries", []):
         if num.parse_hours(e.get("hours")) != te["hours"]:
             continue
+        # 活动与备注都要对上才算同一条：同活动不同备注 = 两件不同的事，应当都能记
         if te.get("activity_id") is not None:
             if (e.get("activity") or {}).get("id") != te["activity_id"]:
                 continue
-        elif (e.get("comments") or "") != (te.get("comments") or ""):
+        if (e.get("comments") or "") != (te.get("comments") or ""):
             continue
         return e
     return None
