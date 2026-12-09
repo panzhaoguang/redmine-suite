@@ -171,6 +171,17 @@ def cmd_time_log(args) -> int:
     if args.user:
         te["user_id"] = args.user
 
+    # 个人层缺省值：只在用户没写 --activity 时补，来源写进 warnings 便于追责
+    default_warn: list[str] = []
+    try:
+        _pd = ruleslib.defaults(ruleslib.load())
+    except ValueError:
+        _pd = {}
+    if not te.get("activity_id") and _pd.get("activity"):
+        te["activity_id"] = resolvelib.resolve_enum(client, "activity", str(_pd["activity"]))
+        default_warn.append(f"未给 --activity，按个人默认补为「{_pd['activity']}」"
+                            f"（rules.personal.json defaults.activity）")
+
     path = "/time_entries.json"
     payload = {"time_entry": te}
     _check_time_rules(te)
@@ -195,7 +206,7 @@ def cmd_time_log(args) -> int:
     day_warnings = _warn_daily_limit(_rules, day, _daily_hours(client, cfg, day), te["hours"])
     if args.dry_run:
         emit(args, {"dry_run": True, "method": "POST", "path": path, "payload": payload},
-             {"warnings": day_warnings} if day_warnings else None)
+             {"warnings": (default_warn + day_warnings) or None})
         audit_call(args, client, "POST", path, ok=True, dry_run=True)
         return EXIT_OK
     summary = f"报工 {te['hours']}h → {'issue ' + str(te['issue_id']) if args.issue else 'project ' + str(te['project_id'])}"
@@ -209,7 +220,7 @@ def cmd_time_log(args) -> int:
         tzlib.record_observed(created["spent_on"], source="time-log")
     emit(args, {"id": created.get("id"), "hours": created.get("hours"),
                 "spent_on": created.get("spent_on")},
-         {"warnings": day_warnings} if day_warnings else None)
+         {"warnings": (default_warn + day_warnings) or None})
     return EXIT_OK
 def _time_log_batch(args) -> int:
     """一次写多条工时（日报通常十几条，逐条跑命令既慢又容易漏）。"""

@@ -21,7 +21,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, tz as tzlib
-from lib import resolve as resolvelib, rules as ruleslib, workflow as workflowlib
+from lib import profile as profilelib, resolve as resolvelib, rules as ruleslib
+from lib import workflow as workflowlib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -423,29 +424,138 @@ def cmd_meta(args) -> int:
                             args.meta_cmd) if args.md else None)
     return EXIT_OK
 def cmd_rules(args) -> int:
-    """企业必填规则：show / init / path。"""
+    """必填规则：show / init / path / personal。
+
+    企业层 `rules.json` 是基线，个人层 `rules.personal.json` 追加/覆盖。
+    `init` 会顺带把企业自定义信息（状态/类型/活动/自定义字段/查询）抓成本地快照，
+    之后 7 天内直接用，不必反复请求。
+    """
     sub = getattr(args, "rules_cmd", None)
     if sub == "path":
-        emit(args, {"path": str(ruleslib.path())})
+        emit(args, {"enterprise": str(ruleslib.path()),
+                    "personal": str(ruleslib.personal_path()),
+                    "profile": str(profilelib._path())})
         return EXIT_OK
-    if sub == "init":
-        p, written = ruleslib.save_defaults(force=getattr(args, "force", False))
-        emit(args, {"path": str(p), "written": written,
-                    "rules": ruleslib.load() if written or getattr(args, "force", False) else None},
-             {"warnings": [] if written else ["已存在 rules.json，未覆盖；要重建加 --force"]})
+    if sub in ("init", "personal"):
+        force = bool(getattr(args, "force", False))
+        if sub == "personal":
+            p, written = ruleslib.save_personal(force=force)
+            emit(args, {"path": str(p), "written": written,
+                        "template": ruleslib.load_personal()},
+                 {"warnings": [] if written else ["已存在个人规则，未覆盖；要重建加 --force"]},
+                 md=output.md_table(["项", "值"],
+                                    [["路径", str(p)], ["是否新写", "是" if written else "否"],
+                                     ["说明", "改这个文件即可，个人层只做追加/覆盖"]],
+                                    "个人规则") if args.md else None)
+            return EXIT_OK
+        p, written = ruleslib.save_defaults(force=force)
+        # 顺手取一份企业自定义信息（离线/未配置时跳过，不影响规则写入）
+        prof, warn = None, []
+        if not getattr(args, "offline", False):
+            try:
+                client, _cfg = make_client(args)
+                snap = profilelib.refresh(client)
+                prof = {"path": snap["path"], "counts": snap["counts"]}
+            except Exception as e:      # 没网/没凭据不该阻断规则初始化
+                warn.append(f"企业信息快照未取（{type(e).__name__}: {e}）；稍后 `rmx profile refresh`")
+        try:
+            loaded = ruleslib.load()
+        except ValueError as e:
+            raise RedmineError("RULES_INVALID", str(e), exit_code=EXIT_USAGE) from None
+        emit(args, {"path": str(p), "written": written, "rules": loaded, "profile": prof},
+             {"warnings": ([] if written else ["已存在 rules.json，未覆盖；要重建加 --force"]) + warn},
+             md=output.md_table(["项", "值"],
+                                [["企业规则", str(p)],
+                                 ["个人规则", str(ruleslib.personal_path())],
+                                 ["是否新写", "是" if written else "否"],
+                                 ["企业信息快照", (prof or {}).get("path", "未取")],
+                                 ["快照条数", str((prof or {}).get("counts") or "-")]],
+                                "规则初始化") if args.md else None)
         return EXIT_OK
     try:
-        loaded = ruleslib.load()
+        info = ruleslib.describe()
     except ValueError as e:
         raise RedmineError("RULES_INVALID", str(e),
-                           hint=f"修好 JSON 或删除 {ruleslib.path()} 关闭本地预校验",
+                           hint=f"修好 JSON 或删除 {ruleslib.path()} / "
+                                f"{ruleslib.personal_path()} 关闭本地预校验",
                            exit_code=EXIT_USAGE) from None
-    if loaded is None:
+    if not info["active"]:
         emit(args, {"configured": False, "path": str(ruleslib.path()),
                     "hint": "未配置，跳过本地预校验；需要本实例规则执行 rmx rules init"},
              {"warnings": ["rules.json 不存在：不做本地必填校验"]})
         return EXIT_OK
-    emit(args, {"configured": True, "path": str(ruleslib.path()), "rules": loaded})
+    prof = profilelib.status()
+    active = info["active"]
+    data = {"configured": True, **info, "profile": prof}
+    warnings = []
+    if prof.get("configured") and prof.get("stale"):
+        warnings.append(f"企业信息快照已 {prof.get('age_days')} 天未更新（阈值 {prof['ttl_days']} 天），"
+                        f"执行 rmx profile refresh")
+    if not prof.get("configured"):
+        warnings.append("企业信息快照未初始化，执行 rmx profile refresh")
+    labels = (active or {}).get("labels") or {}
+    rows = []
+    for key in ((active.get("time_log") or {}).get("require") or []):
+        rows.append(["工时必填", labels.get(key, key), info["origin"].get(f"time_log.{key}", "enterprise")])
+    for st, rule in (active.get("transitions") or {}).items():
+        for key in rule.get("require") or []:
+            rows.append([f"改「{st}」必填", labels.get(key, key),
+                         info["origin"].get(f"transitions.{st}.{key}", "enterprise")])
+    for k, v in (active.get("limits") or {}).items():
+        rows.append(["上限", f"{k} = {v}", info["origin"].get(f"limits.{k}", "enterprise")])
+    emit(args, data, {"warnings": warnings},
+         md=output.md_table(["类别", "项", "来源"], rows, "生效规则") if args.md else None)
+    return EXIT_OK
+
+
+def cmd_profile(args) -> int:
+    """企业自定义信息快照：show / refresh / path。"""
+    sub = getattr(args, "profile_cmd", None) or "show"
+    if sub == "path":
+        emit(args, {"path": str(profilelib._path())})
+        return EXIT_OK
+    if sub == "refresh":
+        client, _cfg = make_client(args)
+        t0 = time.time()
+        snap = profilelib.refresh(client)
+        audit_call(args, client, "GET", "profile(refresh)", t0=t0)
+        emit(args, {k: v for k, v in snap.items() if k != "path"} | {"path": snap["path"]},
+             {"counts": snap["counts"]},
+             md=output.md_table(["类别", "条数"], [[k, v] for k, v in snap["counts"].items()],
+                                "企业自定义信息") if args.md else None)
+        return EXIT_OK
+    # show：默认只给摘要，不带全表（避免灌上下文）
+    st = profilelib.status()
+    if not st.get("configured"):
+        emit(args, st, {"warnings": [st["hint"]]})
+        return EXIT_OK
+    data = profilelib.read() or {}
+    detail = bool(getattr(args, "full", False))
+    if detail:
+        emit(args, data, {"stale": st["stale"], "age_days": st["age_days"]},
+             md=output.md_table(["类别", "条数"], [[k, v] for k, v in (data.get("counts") or {}).items()],
+                                "企业自定义信息") if args.md else None)
+        return EXIT_OK
+    brief = {
+        "path": str(profilelib._path()), "host": st["host"],
+        "age_days": st["age_days"], "ttl_days": st["ttl_days"], "stale": st["stale"],
+        "counts": st["counts"],
+        "required_custom_fields": st["required_custom_fields"],
+        "hint": "全量用 --full（状态/类型/活动/自定义字段/查询逐条）",
+    }
+    emit(args, brief, {"stale": st["stale"]},
+         md=output.md_table(["项", "值"],
+                            [["路径", brief["path"]], ["站点", brief["host"] or "-"],
+                             ["年龄", f"{brief['age_days']} 天 / 阈值 {brief['ttl_days']} 天"],
+                             ["过期", "是" if brief["stale"] else "否"],
+                             ["条数", str(brief["counts"])],
+                             ["必填自定义字段",
+                              "、".join(
+                                  f"{c['name']}({c['id']}: "
+                                  + "/".join(f"{v['value']}={v['label']}" for v in c.get("possible_values") or [])
+                                  + ")" if c.get("possible_values") else f"{c['name']}({c['id']})"
+                                  for c in brief["required_custom_fields"]) or "无"]],
+                            "企业自定义信息") if args.md else None)
     return EXIT_OK
 
 

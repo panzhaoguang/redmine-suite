@@ -87,6 +87,7 @@ from cmd.misc import (
     cmd_cache,
     cmd_query_list,
     cmd_meta,
+    cmd_profile,
     cmd_rules,
     cmd_raw,
 )
@@ -491,11 +492,26 @@ def build_parser() -> argparse.ArgumentParser:
     rusub = pu_.add_subparsers(dest="rules_cmd")
     r1 = rusub.add_parser("show", help="当前生效的规则（未配置则说明不校验）")
     r1.set_defaults(func=cmd_rules)
-    r2 = rusub.add_parser("init", help="写入本实例默认规则（已存在需 --force）")
+    r2 = rusub.add_parser("init", help="写入本实例默认规则，并抓一份企业自定义信息快照")
     r2.add_argument("--force", action="store_true", help="覆盖已有 rules.json")
+    r2.add_argument("--offline", action="store_true", help="只写规则，不抓企业信息快照")
     r2.set_defaults(func=cmd_rules)
-    r3 = rusub.add_parser("path", help="打印 rules.json 路径")
+    r3 = rusub.add_parser("path", help="打印规则文件路径（企业/个人/快照）")
     r3.set_defaults(func=cmd_rules)
+    r4 = rusub.add_parser("personal", help="写入个人规则模板 rules.personal.json（追加/覆盖企业层）")
+    r4.add_argument("--force", action="store_true", help="覆盖已有个人规则")
+    r4.set_defaults(func=cmd_rules)
+
+    # ---------------- profile：企业自定义信息快照（7 天） ----------------
+    pu2 = sub.add_parser("profile", help="企业自定义信息：状态/类型/活动/自定义字段/查询（7 天缓存）")
+    prsub = pu2.add_subparsers(dest="profile_cmd")
+    s1 = prsub.add_parser("show", help="快照摘要（默认不带全表）")
+    s1.add_argument("--full", action="store_true", help="输出全量明细")
+    s1.set_defaults(func=cmd_profile)
+    s2 = prsub.add_parser("refresh", help="立即重抓（枚举/字段/查询）")
+    s2.set_defaults(func=cmd_profile)
+    s3 = prsub.add_parser("path", help="打印 profile.json 路径")
+    s3.set_defaults(func=cmd_profile)
 
     # ---------------- raw：兜底 ----------------
     p = sub.add_parser("raw", help="任意端点兜底（删除类操作只能用这里）")

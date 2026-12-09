@@ -29,11 +29,13 @@ _MEM: dict[str, tuple[float, list]] = {}
 # 缓存文件结构版本：字段变化时 +1，旧文件自动失效，避免读到旧 schema 静默出错
 SCHEMA = 2
 
-# 每类数据的缓存寿命：枚举偶尔会被管理员改（只加不删），项目/查询几乎不动。
-# 命令取用缓存统一 1 小时：命令本身就要求"当前"数据，1h 内命中即可挡掉大量重复请求，
-# 超过 1h 下次调用自动重取（不必手动 refresh）。文件仍留在磁盘，但按同一阈值判断新鲜度。
-TTLS = {"tracker": 3600, "status": 3600, "priority": 3600, "activity": 3600,
-        "project": 3600, "query": 3600, "group": 3600, "user": 3600,
+# 缓存寿命分两档：
+#   企业自定义信息（枚举/已存查询）7 天 —— 管理员改得不勤，7 天内取用即可；
+#   组织名册（项目/人员/群组/成员/项目配置包）1 小时 —— 人员调动比枚举频繁得多。
+# 超期下次调用自动重取，也可 --refresh 强制；文件仍在磁盘，只是判新鲜度用这个阈值。
+WEEK = 7 * 24 * 3600
+TTLS = {"tracker": WEEK, "status": WEEK, "priority": WEEK, "activity": WEEK,
+        "query": WEEK, "project": 3600, "group": 3600, "user": 3600,
         "members": 3600, "proj": 3600}
 AGENT_TTL = 3600
 

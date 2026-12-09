@@ -1,40 +1,40 @@
 # -*- coding: utf-8 -*-
-"""企业实例的必填规则：本地预校验，避免把注定 422 的请求发出去。
+"""必填规则：本地预校验，避免把注定 422 的请求发出去。
 
 为什么放在本地：
   Redmine 的必填是「服务器端配置」（自定义字段 required、工作流、甚至插件），
   不同公司不一样。Agent 拿到 422 只知道失败，不知道缺什么；在这里先判一次，
   就能直接说「改为已解决需要 评分(30) 与 审核人(25)」。
 
-规则文件：`<home>/rules.json`（默认 ~/.redmine-suite/rules.json），纯 JSON，可直接编辑。
-  不存在 = 不做本地预校验（脚本化场景仍然照常工作）。
+两层规则，合并后生效：
+  企业层  `<home>/rules.json`           实例的硬约束（管理员/实施时写死）
+  个人层  `<home>/rules.personal.json`  你自己的习惯（可选，覆盖或追加企业层）
 
-结构：
-  {
-    "version": 1,
-    "time_log": {"require": ["issue", "activity", "comment"]},
-    "transitions": {
-      "已排期": {"require": ["assigned_to", "start_date", "due_date"]},
-      "已解决": {"require": ["custom_field:30", "custom_field:25"]}
-    },
-    "labels": {"custom_field:30": "评分", "custom_field:25": "审核人"}
-  }
+合并口径：
+  - `time_log` / `transitions.<状态>`：
+      `require`        个人层的同名键**替换**企业层列表
+      `extra_require`  个人层的项**追加**到企业层之后（去重保序）
+  - `limits`：逐键覆盖（只在个人层写 `daily_hours` 就只改这一项）
+  - `defaults`：逐键覆盖，供 CLI 缺省值使用（如默认活动）
+  两层文件都不存在 = 不校验（脚本化场景照常工作）。
 
-本文件由 AI 生成（2.14.0），需人工复核。
+本文件由 AI 生成（2.16.0），需人工复核。
 """
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
 RULES_FILE = "rules.json"
+PERSONAL_FILE = "rules.personal.json"
 
 DEFAULT_RULES = {
     "version": 1,
     "note": "企业与实例相关：改这里即可，保存后下一次调用立即生效；删除本文件则关闭本地预校验",
     "time_log": {"require": ["issue", "activity", "comment"]},
     "transitions": {
-        "已排期": {"require": ["assigned_to", "start_date", "due_date"]},
+        "已排期": {"require": ["assigned_to", "start_date", "due_date", "custom_field:2"]},
         "已解决": {"require": ["custom_field:30", "custom_field:25"]},
     },
     "limits": {"daily_hours": 12},
@@ -42,12 +42,23 @@ DEFAULT_RULES = {
         "issue": "issue（问题）",
         "activity": "活动（activity，如 开发/测试）",
         "comment": "备注（comments）",
+        "hours": "工时（hours）",
         "assigned_to": "指派人",
         "start_date": "开始日期",
         "due_date": "结束日期",
+        "custom_field:2": "来源（自定义字段 2，17=内部 / 16=外部）",
         "custom_field:30": "评分（自定义字段 30）",
         "custom_field:25": "审核人（自定义字段 25）",
     },
+}
+
+DEFAULT_PERSONAL = {
+    "version": 1,
+    "note": "个人习惯层：企业层仍生效，这里只做追加/覆盖；删除本文件即回到只用企业规则",
+    "time_log": {"extra_require": []},
+    "transitions": {},
+    "limits": {},
+    "defaults": {},
 }
 
 
@@ -56,20 +67,74 @@ def path() -> Path:
     return cfglib.home_dir() / RULES_FILE
 
 
-def load() -> dict | None:
-    """读规则；文件不存在返回 None（表示不校验）。损坏时抛 ValueError 由调用方转成错误。"""
-    p = path()
+def personal_path() -> Path:
+    from lib import config as cfglib
+    return cfglib.home_dir() / PERSONAL_FILE
+
+
+def _read(p: Path, kind: str) -> dict | None:
     if not p.is_file():
         return None
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
-        raise ValueError(f"rules.json 解析失败: {e}") from e
+        raise ValueError(f"{kind} 解析失败: {e}") from e
     return data if isinstance(data, dict) else {}
 
 
+def load_enterprise() -> dict | None:
+    return _read(path(), "rules.json")
+
+
+def load_personal() -> dict | None:
+    return _read(personal_path(), "rules.personal.json")
+
+
+def _merge_require(base: dict, over: dict, key: str) -> dict:
+    """合并 time_log / transitions.<状态> 这类 require 结构。"""
+    out = dict(base or {})
+    over = over or {}
+    if "require" in over:
+        out["require"] = list(over.get("require") or [])
+    if over.get("extra_require"):
+        cur = list(out.get("require") or [])
+        for k in over["extra_require"]:
+            if k not in cur:
+                cur.append(k)
+        out["require"] = cur
+    for k, v in over.items():
+        if k not in ("require", "extra_require"):
+            out[k] = v
+    return out
+
+
+def merge(ent: dict | None, per: dict | None) -> dict | None:
+    """企业层 + 个人层 → 生效规则。两层都没有返回 None（=不校验）。"""
+    if not ent and not per:
+        return None
+    out = copy.deepcopy(ent or {"version": 1})
+    per = per or {}
+    if "time_log" in per:
+        out["time_log"] = _merge_require(out.get("time_log"), per.get("time_log"), "time_log")
+    if "transitions" in per:
+        table = dict(out.get("transitions") or {})
+        for status, rule in (per.get("transitions") or {}).items():
+            table[status] = _merge_require(table.get(status), rule, status)
+        out["transitions"] = table
+    for k in ("limits", "defaults", "labels"):
+        if k in per:
+            out[k] = {**(out.get(k) or {}), **(per.get(k) or {})}
+    out["_layers"] = {"enterprise": bool(ent), "personal": bool(per)}
+    return out
+
+
+def load() -> dict | None:
+    """读生效规则（企业层合并个人层）；都没有返回 None。"""
+    return merge(load_enterprise(), load_personal())
+
+
 def save_defaults(force: bool = False) -> tuple[Path, bool]:
-    """写入默认规则；已存在且未 force 时不覆盖。返回 (路径, 是否新写)。"""
+    """写入企业层默认规则；已存在且未 force 时不覆盖。返回 (路径, 是否新写)。"""
     from lib import config as cfglib
     p = path()
     if p.exists() and not force:
@@ -77,6 +142,43 @@ def save_defaults(force: bool = False) -> tuple[Path, bool]:
     cfglib.ensure_dirs()
     p.write_text(json.dumps(DEFAULT_RULES, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return p, True
+
+
+def save_personal(force: bool = False) -> tuple[Path, bool]:
+    """写入个人层模板；已存在且未 force 时不覆盖。"""
+    from lib import config as cfglib
+    p = personal_path()
+    if p.exists() and not force:
+        return p, False
+    cfglib.ensure_dirs()
+    p.write_text(json.dumps(DEFAULT_PERSONAL, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p, True
+
+
+def describe() -> dict:
+    """给 `rules show` 用：生效规则 + 两层来源 + 从哪来的键。"""
+    ent = load_enterprise()
+    per = load_personal()
+    active = merge(ent, per)
+    origin: dict[str, str] = {}
+    if ent:
+        for k in (ent.get("time_log") or {}).get("require") or []:
+            origin[f"time_log.{k}"] = "enterprise"
+        for st, rule in (ent.get("transitions") or {}).items():
+            for k in rule.get("require") or []:
+                origin[f"transitions.{st}.{k}"] = "enterprise"
+    if per:
+        for k in ((per.get("time_log") or {}).get("require") or []) + \
+                 ((per.get("time_log") or {}).get("extra_require") or []):
+            origin[f"time_log.{k}"] = "personal"
+        for st, rule in (per.get("transitions") or {}).items():
+            for k in (rule.get("require") or []) + (rule.get("extra_require") or []):
+                origin[f"transitions.{st}.{k}"] = "personal"
+        for k in (per.get("limits") or {}):
+            origin[f"limits.{k}"] = "personal"
+    return {"active": active, "enterprise": ent, "personal": per,
+            "enterprise_path": str(path()), "personal_path": str(personal_path()),
+            "origin": origin}
 
 
 def _label(rules: dict, key: str) -> str:
@@ -132,6 +234,11 @@ def daily_limit(rules: dict | None) -> float | None:
         return float(v) if v not in (None, "") else None
     except (TypeError, ValueError):
         return None
+
+
+def defaults(rules: dict | None) -> dict:
+    """个人层缺省值（如 {"activity": "开发"}），供 CLI 补默认。"""
+    return dict((rules or {}).get("defaults") or {})
 
 
 def check_transition(target_name: str, current: dict, payload: dict,

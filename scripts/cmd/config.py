@@ -20,7 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, rules as ruleslib, tz as tzlib
+from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
+from lib import profile as profilelib, rules as ruleslib, tz as tzlib
 from lib import resolve as resolvelib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
@@ -662,8 +663,25 @@ def cmd_doctor(args) -> int:
         else:
             tl = (rl.get("time_log") or {}).get("require") or []
             tr = list((rl.get("transitions") or {}).keys())
+            layers = rl.get("_layers") or {}
+            tag = "企业层" + ("+个人层" if layers.get("personal") else "")
             add("rules", "pass",
-                f"已配置：工时必填 {','.join(tl) or '无'}；流转约束 {','.join(tr) or '无'}")
+                f"已配置（{tag}）：工时必填 {','.join(tl) or '无'}；流转约束 {','.join(tr) or '无'}")
+
+    # 4c3. 企业自定义信息快照（7 天）
+    ps = profilelib.status()
+    if not ps.get("configured"):
+        add("profile", "warn", "企业自定义信息（状态/类型/活动/字段/查询）未快照",
+            "执行一次 rmx profile refresh，7 天内直接读本地，省掉一串请求")
+    elif ps.get("stale"):
+        add("profile", "warn",
+            f"快照已 {ps.get('age_days')} 天未更新（阈值 {ps['ttl_days']} 天），枚举可能已改",
+            "rmx profile refresh")
+    else:
+        c = ps.get("counts") or {}
+        add("profile", "pass",
+            f"{ps.get('age_days')} 天前更新：状态 {c.get('statuses')} / 类型 {c.get('trackers')} / "
+            f"活动 {c.get('activities')} / 字段 {c.get('custom_fields')} / 查询 {c.get('queries')}")
 
     # 4d. 时区口径：spent_on 用服务器日期，客户端与服务器跨日时会算错一天
     tzs = tzlib.status(cfg)

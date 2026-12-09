@@ -326,6 +326,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"time_entry_activities": [
                 {"id": 9, "name": "开发", "default": True},
                 {"id": 10, "name": "设计", "default": False}]})
+        elif path == "/custom_fields.json":
+            self._send(200, {"custom_fields": [
+                {"id": 2, "name": "来源", "field_format": "enumeration", "is_required": True,
+                 "default_value": "17", "possible_values": [{"value": "17", "label": "内部"},
+                                                            {"value": "16", "label": "外部"}],
+                 "trackers": [{"id": 2, "name": "Feature"}]},
+                {"id": 30, "name": "评分", "field_format": "list", "is_required": False,
+                 "possible_values": [{"value": "A", "label": "A"}, {"value": "B", "label": "B"}]},
+            ]})
         elif path == "/roles.json":
             self._send(403, {"errors": ["Administrator permission required"]})
         else:

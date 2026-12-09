@@ -10,7 +10,7 @@ Redmine 的「必填」来自三处：自定义字段的 `is_required`、工作�
 |---|---|---|
 | 提交工时 `time log` | **issue + 活动 + 备注** | 缺任一被服务端拒；本地先拦。备注可以各不相同（不同事各记一条） |
 | 单日工时合计 > 12h | 只提醒 | `meta.warnings` 提示，不阻断 |
-| 改为「已排期」 | **指派人 + 开始日期 + 结束日期** | `assigned_to_id` / `start_date` / `due_date` |
+| 改为「已排期」 | **指派人 + 开始日期 + 结束日期 + 来源** | `assigned_to_id` / `start_date` / `due_date` / 自定义字段 2 |
 | 改为「已解决」 | **评分 + 审核人** | 自定义字段 30（A/B/C）、自定义字段 25（用户） |
 | 建任何问题 | **来源** | 自定义字段 2，`is_required=true`，取值 17=内部 / 16=外部 |
 
@@ -30,9 +30,9 @@ Redmine 的「必填」来自三处：自定义字段的 `is_required`、工作�
 # 报工：issue 与备注都不能少
 RMX time log --issue 10772 --hours 2 --activity 开发 --comment "联调接口" --yes
 
-# 排期：状态 + 指派人 + 起止日期一次给全
-RMX issue transition 10772 --to 已排期 \
-    --assignee me --start-date 2026-12-10 --due-date 2026-12-20 --yes
+# 排期：指派人 + 起止日期 + 来源，一次给全
+RMX issue transition 10772 --to 已排期 --assignee me \
+    --start-date 2026-12-10 --due-date 2026-12-20 --cf 2=17 --yes
 
 # 解决：评分走 --cf 30=<A|B|C>，审核人走 --cf 25=<用户id>
 RMX issue transition 10772 --to 已解决 --cf 30=A --cf 25=77 --yes
@@ -46,41 +46,83 @@ RMX issue create --project 160 --tracker 任务 --subject "标题" --cf 2=17 --y
 ```json
 {"ok": false, "error": {
   "code": "RULE_VIOLATION",
-  "message": "改为「已排期」还缺：指派人、开始日期、结束日期",
+  "message": "改为「已排期」还缺：指派人、开始日期、结束日期、来源",
   "hint": "随流转一起给：--assignee / --start-date / --due-date / --cf <字段id>=<值>；规则来自 …/rules.json"
 }}
 ```
 
 退出码 `6`（校验失败），与 422 同一档——脚本不必区分「本地拦的还是服务端拒的」，都按「补齐重试」处理。
 
-## 怎么改
-
-规则文件是普通 JSON，**保存即生效**，不用重启：
+## 两层规则：企业层 + 个人层
 
 ```bash
-RMX rules path                 # 打印路径，默认 ~/.redmine-suite/rules.json
-RMX rules show --md            # 看当前生效的规则
-RMX rules init --force         # 重写为默认（会覆盖，先备份）
+RMX rules init                 # 首次：写企业层默认值，并抓一份企业信息快照（见下节）
+RMX rules init --offline       # 只写规则，不连服务器
+RMX rules personal             # 建个人层模板 rules.personal.json（可选）
+RMX rules show --md            # 生效规则 + 每项来源（enterprise / personal）
+RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
 ```
+
+| 层 | 文件 | 谁维护 | 作用 |
+|---|---|---|---|
+| 企业层 | `~/.redmine-suite/rules.json` | 管理员/实施 | 实例硬约束，所有人的基线 |
+| 个人层 | `~/.redmine-suite/rules.personal.json` | 你自己 | 追加或覆盖，**不改企业基线** |
+
+合并口径（`rules show` 的「来源」列会标出来）：
+
+| 写法 | 效果 |
+|---|---|
+| `transitions.<状态>.extra_require` | 追加到企业层之后（去重保序） |
+| `transitions.<状态>.require` | **整段替换**企业层的该状态列表 |
+| `limits.daily_hours` | 覆盖上限（企业 12，你写 8 就按 8 提醒） |
+| `defaults.activity` | CLI 没给 `--activity` 时按它补，并在 `meta.warnings` 注明 |
+
+个人层示例（「我这个人要求报工填工时，上限按 8 小时，默认活动=开发」）：
+
+```json
+{
+  "time_log": {"extra_require": ["hours"]},
+  "limits": {"daily_hours": 8},
+  "defaults": {"activity": "开发"}
+}
+```
+
+删除个人层就回到只用企业规则；**企业层删掉且个人层也没写 = 完全不做本地预校验**。
+
+## 企业自定义信息快照（7 天）
+
+状态、跟踪器、优先级、活动、自定义字段、已存查询、角色都是「本实例说了算」的数据，第一次初始化时抓成 `~/.redmine-suite/profile.json`，**7 天内直接用**（到期 `rules show` / `doctor` 会提醒，`profile refresh` 立即重抓）。
+
+```bash
+RMX profile show --md          # 摘要：条数 + 必填自定义字段及其取值含义
+RMX profile show --full        # 全量明细（状态/类型/活动/字段/查询逐条）
+RMX profile refresh            # 立即重抓（管理员刚改过枚举时用）
+```
+
+- Agent 判断「该填什么」先看这份快照，别再逐个 `meta` 请求；跨过 7 天才刷新
+- 项目/人员名单变化快，仍按 1 小时缓存（`cache status` 能看出两档 TTL）
+- 角色 `/roles.json` 需要管理员权限，普通账号抓不到就留空，不影响其它项
+
+## 怎么改
 
 结构：
 
 ```json
 {
   "version": 1,
-  "time_log": {"require": ["issue", "comment"]},
+  "time_log": {"require": ["issue", "activity", "comment"]},
   "transitions": {
-    "已排期": {"require": ["assigned_to", "start_date", "due_date"]},
+    "已排期": {"require": ["assigned_to", "start_date", "due_date", "custom_field:2"]},
     "已解决": {"require": ["custom_field:30", "custom_field:25"]}
   },
   "labels": {"custom_field:30": "评分（自定义字段 30）"}
 }
 ```
 
-- `require` 里可写：`issue`、`comment`、`hours`、`assigned_to`、`start_date`、`due_date`、`custom_field:<id>`
+- `require` 里可写：`issue`、`activity`、`comment`、`hours`、`assigned_to`、`start_date`、`due_date`、`custom_field:<id>`
 - `transitions` 的键是**状态名称**（与 `rmx meta statuses` 一致），值是该状态的必填项
 - `labels` 只影响报错文案，可随意改
-- **删除 `rules.json` 即关闭本地预校验**（回到「发出去让服务端拒」的老行为），适合脚本化、或规则频繁变动的实例
+- **只删企业层 `rules.json`、且没有个人层** 即关闭本地预校验（回到「发出去让服务端拒」的老行为）
 
 ## 换到别的 Redmine 怎么摸清规则
 

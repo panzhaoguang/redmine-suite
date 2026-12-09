@@ -15,6 +15,7 @@
 - 按部门/群组查耗时
 - 本地缓存与刷新
 - 工作流（观测）
+- 企业自定义信息（profile）
 - 企业必填规则（rules.json）
 - 时区与「服务器今天」
 - 已存查询（自定义 filter）
@@ -143,9 +144,21 @@ RMX meta workflow --tracker 任务 --md
 - 完整工作流矩阵没有 REST 端点（`/workflows.json` → 403），只能靠 `allowed_statuses` 观测积累
 - 记录在 `cache/wf-<host>.json`，超过 24h 标过期
 
+## 企业自定义信息（profile，7 天）
+
+```bash
+RMX profile show --md      # 条数 + 必填自定义字段（含 17=内部/16=外部 这种取值含义）
+RMX profile show --full    # 全量明细，仅在需要逐条比对时用
+RMX profile refresh        # 管理员改过枚举/字段后立即重抓
+```
+
+- 快照存在 `~/.redmine-suite/profile.json`，`rules init` 时自动生成；超过 7 天 `doctor` 会提醒
+- 枚举/查询的解析缓存也放宽到 7 天；项目/人员名单仍是 1 小时
+
 ## 企业必填规则（rules.json）
 
 ```bash
+RMX rules personal           # 建个人层模板（追加/覆盖企业层）
 RMX rules show --md     # 当前生效的必填规则
 RMX rules init          # 写入本实例默认规则（已存在需 --force）
 RMX rules path          # rules.json 路径
