@@ -49,12 +49,23 @@ RMX time list --group 清源.技术创新部 --from 2026-12-01 --to 2026-12-07 -
 
 ## 本地缓存与刷新
 
-| 数据 | 缓存位置 | 寿命 | 说明 |
+| 数据 | 缓存文件 | 寿命 | 内容 |
 |---|---|---|---|
-| 枚举（状态/跟踪器/优先级/活动） | `~/.redmine-suite/cache/cache-<host>-<kind>.json` | 1h | `meta statuses --refresh` 强制刷 |
-| 用户 | 同上 `user` | 6h | 指派/报工解析用 |
-| 项目 | 同上 `project` | 24h | 只存 id/identifier/name/status/parent |
-| 已存查询 | 同上 `query` | 24h | 项目级查询不缓存 |
+| 项目 | `cache-<host>-project.json` | 7d | id/identifier/name/status/parent（94 条约 13KB） |
+| 已存查询 | `cache-<host>-query.json` | 7d | id/name/is_public/project_id |
+| 群组/部门 | `cache-<host>-group.json` | 7d | id/name |
+| 用户 | `cache-<host>-user.json` | 7d | id/name/login（需管理员，否则 403） |
+| 枚举 | `cache-<host>-{status,tracker,priority,activity}.json` | 1d | id/name |
+
+文件结构：`{"ts": <unix 时间戳>, "items": [ ... ]}`，可直接 Read。
+
+```bash
+RMX cache path                      # 缓存目录
+RMX cache status --md               # 条数 / 年龄 / TTL / 是否过期
+RMX cache sync                      # 全部强制刷新
+RMX cache sync --only project,user  # 只刷指定类型
+RMX --refresh issue list ...        # 单次绕过缓存
+```
 
 - 全局 `--refresh`：`RMX --refresh issue list --project 其他清华工作` 跳过缓存重取
 - 解析失败自动刷新一次：新建项目/查询后立刻可用，不用等过期

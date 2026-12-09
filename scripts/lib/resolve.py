@@ -27,8 +27,20 @@ KINDS = {
 _MEM: dict[str, tuple[float, list]] = {}
 
 # 每类数据的缓存寿命：枚举偶尔会被管理员改（只加不删），项目/查询几乎不动。
-TTLS = {"tracker": 3600, "status": 3600, "priority": 3600, "activity": 3600,
-        "project": 86400, "query": 86400, "group": 86400, "user": 21600}
+TTLS = {"tracker": 86400, "status": 86400, "priority": 86400, "activity": 86400,
+        "project": 604800, "query": 604800, "group": 604800, "user": 604800}
+
+# agent 可以直接 Read 的缓存清单：kind -> 说明
+CACHE_KINDS = {
+    "project": "项目（id/identifier/name/status/parent）",
+    "query": "已存查询（id/name/is_public/project_id）",
+    "group": "群组/部门（id/name）",
+    "user": "用户（id/name/login）",
+    "status": "状态枚举",
+    "tracker": "跟踪器枚举",
+    "priority": "优先级枚举",
+    "activity": "工时活动枚举",
+}
 TTL = 3600          # 兼容旧引用
 _FORCE = False      # 全局 --refresh
 
@@ -192,6 +204,16 @@ def _match_project(projects, value, s):
                        exit_code=EXIT_USAGE)
 
 
+def user_items(client, refresh: bool = False) -> list:
+    """用户名单缓存（需管理员；普通账号会 403，sync 会如实报错）。"""
+    def fetch():
+        users, _meta = client.get_all("/users.json", {"status": "*"})
+        return [{"id": u.get("id"),
+                 "name": f"{u.get('lastname', '')}{u.get('firstname', '')}".strip(),
+                 "login": u.get("login")} for u in users]
+    return _cached(client, "user", fetch, refresh)
+
+
 def resolve_user(client, value, project_id=None):
     """用户 id / login / 姓名 / me → id。
 
@@ -315,3 +337,59 @@ def group_members(client, group_id) -> list:
     return [{"id": u.get("id"),
              "name": u.get("name") or f"{u.get('lastname', '')}{u.get('firstname', '')}"}
             for u in users]
+
+
+def cache_dir(client=None) -> Path:
+    """缓存目录（按服务器分文件，文件名含 host）。"""
+    d = _home() / "cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def cache_entries(client) -> list:
+    """列出当前服务器的缓存文件及其新鲜度，供 `rmx cache status` 与 agent 直接读取。"""
+    out = []
+    now = time.time()
+    for kind, desc in CACHE_KINDS.items():
+        path = _cache_file(client, kind)
+        item = {"kind": kind, "desc": desc, "path": str(path),
+                "exists": path.exists(), "count": None, "age_s": None,
+                "ttl_s": _ttl(kind), "stale": None}
+        if path.exists():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                item["count"] = len(raw.get("items") or [])
+                item["age_s"] = int(now - raw.get("ts", 0))
+                item["stale"] = item["age_s"] > _ttl(kind)
+            except (OSError, ValueError):
+                item["stale"] = True
+        out.append(item)
+    return out
+
+
+def sync_cache(client, only=None) -> list:
+    """强制刷新缓存文件；only 可限定若干 kind。返回刷新结果。"""
+    wanted = set(only or CACHE_KINDS)
+    results = []
+    for kind in CACHE_KINDS:
+        if kind not in wanted:
+            continue
+        try:
+            if kind in KINDS:
+                items = enum_items(client, kind, refresh=True)
+            elif kind == "project":
+                items = project_items(client, refresh=True)
+            elif kind == "query":
+                items = query_items(client, refresh=True)
+            elif kind == "group":
+                items = group_items(client, refresh=True)
+            elif kind == "user":
+                items = user_items(client, refresh=True)
+            else:
+                continue
+            results.append({"kind": kind, "ok": True, "count": len(items),
+                            "path": str(_cache_file(client, kind))})
+        except RedmineError as e:
+            results.append({"kind": kind, "ok": False, "error": e.code,
+                            "message": e.message})
+    return results

@@ -508,6 +508,32 @@ def mock_state():
         return json.loads(r.read().decode())
 
 
+class TestCacheCommands(unittest.TestCase):
+    """cache status / sync / path：给 agent 直接读的快照。"""
+
+    def test_path(self):
+        p = run_rmx(["cache", "path"], env_extra=online())
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("cache", p.stdout)
+
+    def test_sync_then_status(self):
+        home = tempfile.mkdtemp(prefix="rmx-cachesync-")
+        env = dict(online(), REDMINE_SUITE_HOME=home)
+        out = parse_out(run_rmx(["cache", "sync", "--only", "project,query,status",
+                                 "--json"], env_extra=env))
+        self.assertEqual(out["meta"]["synced"], 3)
+        st = parse_out(run_rmx(["cache", "status", "--json"], env_extra=env))
+        rows = {r["kind"]: r for r in st["data"]}
+        self.assertGreater(rows["project"]["count"], 0)
+        self.assertFalse(rows["project"]["stale"])
+        self.assertTrue(rows["project"]["path"].endswith("project.json"))
+
+    def test_sync_unknown_kind(self):
+        p = run_rmx(["cache", "sync", "--only", "nope", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "UNKNOWN_CACHE_KIND")
+
+
 class TestLocalCache(unittest.TestCase):
     """项目/查询列表本地缓存：默认命中、--refresh 绕过、写后失效。"""
 

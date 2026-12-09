@@ -2045,6 +2045,40 @@ def cmd_wiki_delete(args) -> int:
     emit(args, {"deleted": args.title})
 
 
+# ================================================================ cache（本地名单快照）
+
+def cmd_cache(args) -> int:
+    client, cfg = make_client(args)
+    if args.cache_cmd == "path":
+        print(str(resolvelib.cache_dir(client)))
+        return EXIT_OK
+    if args.cache_cmd == "sync":
+        only = [k.strip() for k in (args.only or "").split(",") if k.strip()]
+        unknown = [k for k in only if k not in resolvelib.CACHE_KINDS]
+        if unknown:
+            raise RedmineError("UNKNOWN_CACHE_KIND", f"未知缓存类型: {unknown}",
+                               hint=f"可用: {list(resolvelib.CACHE_KINDS)}",
+                               exit_code=EXIT_USAGE)
+        results = resolvelib.sync_cache(client, only or None)
+        ok = all(r.get("ok") for r in results)
+        emit(args, results, {"synced": sum(1 for r in results if r.get("ok")),
+                             "failed": sum(1 for r in results if not r.get("ok"))},
+             md=output.md_table(["类型", "结果", "条数", "路径"],
+                                [[r["kind"], "ok" if r.get("ok") else r.get("error"),
+                                  r.get("count", "-"), r.get("path", "-")] for r in results],
+                                "缓存同步") if args.md else None)
+        return EXIT_OK if ok else EXIT_OK
+    # status
+    rows = resolvelib.cache_entries(client)
+    emit(args, rows, {"dir": str(resolvelib.cache_dir(client))},
+         md=output.md_table(["类型", "说明", "条数", "年龄", "TTL", "过期", "路径"],
+                            [[r["kind"], r["desc"], r["count"] if r["count"] is not None else "-",
+                              f"{r['age_s']}s" if r["age_s"] is not None else "-",
+                              f"{r['ttl_s']}s", "是" if r["stale"] else "否", r["path"]]
+                             for r in rows], "本地缓存") if args.md else None)
+    return EXIT_OK
+
+
 # ================================================================ query（已存查询）
 
 def cmd_query_list(args) -> int:
@@ -2507,6 +2541,17 @@ def build_parser() -> argparse.ArgumentParser:
     w4.add_argument("title")
     w4.set_defaults(func=cmd_wiki_delete)
 
+    # ---------------- cache：本地名单快照（agent 可直接读文件） ----------------
+    pca = sub.add_parser("cache", help="本地名单缓存：查看/同步/取路径（agent 可直接 Read 文件）")
+    pcasub = pca.add_subparsers(dest="cache_cmd")
+    c1 = pcasub.add_parser("status", help="各缓存文件的条数、年龄、TTL")
+    c1.set_defaults(func=cmd_cache)
+    c2 = pcasub.add_parser("sync", help="强制刷新缓存（默认全部）")
+    c2.add_argument("--only", help="只刷指定类型，逗号分隔：project,query,group,user,status,tracker,priority,activity")
+    c2.set_defaults(func=cmd_cache)
+    c3 = pcasub.add_parser("path", help="打印缓存目录")
+    c3.set_defaults(func=cmd_cache)
+
     # ---------------- query：已存自定义 filter ----------------
     pq = sub.add_parser("query", help="已存查询（自定义 filter）：列出后可用 issue list --query 调用")
     pqsub = pq.add_subparsers(dest="query_cmd")
@@ -2628,7 +2673,7 @@ def main(argv=None) -> int:
     args.rmx_cmd = args.cmd
     # 子命令名细化（config init 等）
     for attr in ("config_cmd", "project_cmd", "issue_cmd", "time_cmd",
-                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd", "query_cmd"):
+                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd", "query_cmd", "cache_cmd"):
         if getattr(args, attr, None):
             args.rmx_cmd = f"{args.cmd} {getattr(args, attr)}"
     try:
