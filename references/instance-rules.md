@@ -133,7 +133,7 @@ RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
   kind = status / tracker / priority / activity / custom_field
 ~/.redmine-suite/sites/<企业>/users/<login>/cache/            账号相关
   kind = project / query / group / user / role
-         members-<项目id> / people-<项目id> / proj-<项目id>（按项目分文件）
+         members-<项目id> / proj-<项目id>（按项目分文件）
   wf-<host>.json                                             工作流（观测式，见下节）
 ~/.redmine-suite/sites/<企业>/users/<login>/rules.personal.json  个人规则
 ```

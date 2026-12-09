@@ -136,10 +136,6 @@ def cmd_issue_list(args) -> int:
         meta = {"total": (data or {}).get("total_count"), "returned": len(issues),
                 "endpoint": "/issues.json"}
     audit_call(args, client, "GET", "/issues.json", params, t0=t0)
-    try:
-        resolvelib.remember_people(client, issues, args.project)
-    except Exception:
-        pass
     if not args.md and not getattr(args, "full", False):
         issues = [_issue_summary(i) for i in issues]   # 列表默认只回摘要字段，省 token
     if query_id is not None:
@@ -195,10 +191,6 @@ def cmd_issue_show(args) -> int:
     data = client.get(f"/issues/{args.id}.json", params)
     audit_call(args, client, "GET", f"/issues/{args.id}.json", params, t0=t0)
     issue = (data or {}).get("issue", data)
-    try:
-        resolvelib.remember_people(client, [issue])
-    except Exception:
-        pass
     full = bool(getattr(args, "full", False))
     max_desc = None if full else getattr(args, "max_desc", 500)
     if args.md:

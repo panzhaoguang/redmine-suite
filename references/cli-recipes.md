@@ -157,7 +157,6 @@ RMX profile refresh        # 立刻重抓状态/类型/优先级/活动/字段/�
 - 存储：实例枚举在 `sites/<企业>/cache/`，账号相关的在 `sites/<企业>/users/<login>/cache/`，文件名 `cache-<host>-<kind>.json`，不另存副本
 - `rmx` 取数 1 小时；Agent 直接 Read 可接受天数默认 7，`config update --agent-cache-days N` 改
 - 项目成员/配置包按项目分文件：`members-<pid>.json` / `proj-<pid>.json`
-- 见过的人按项目分文件：`people-<pid>.json`（`issue list`/`issue show` 自动记录指派人、作者、关注者、评论人），按名字指派时作兜底名单
 
 ## 企业必填规则（rules.json）
 

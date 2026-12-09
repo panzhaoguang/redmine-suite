@@ -851,18 +851,6 @@ class TestProject(unittest.TestCase):
 
 
 class TestIssueRead(unittest.TestCase):
-    def test_issue_list_remembers_people(self):
-        """拉一次列表后，响应里出现的人要落 people-<项目>.json，供按名字指派。"""
-        home = tempfile.mkdtemp(prefix="rmx-people-")
-        env = {**online(), "REDMINE_SUITE_HOME": home}
-        run_rmx(["issue", "list", "--project", "1", "--full", "--json"], env_extra=env)
-        files = list(udir(home, "cache").glob("cache-*-people-1.json"))
-        self.assertTrue(files, "应生成 people-1 缓存")
-        raw = json.loads(files[0].read_text(encoding="utf-8"))
-        ids = {it["id"] for it in raw["items"]}
-        self.assertTrue(ids, "people 缓存里应有人")
-        self.assertTrue(any(it.get("name") for it in raw["items"]))
-
     def test_create_resolves_assignee_name(self):
         """--assignee 传姓名要先解析成 id，不能把中文名当 id 发给服务端。"""
         out = parse_out(run_rmx(["issue", "create", "--project", "1", "--subject", "x",
