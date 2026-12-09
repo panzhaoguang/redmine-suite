@@ -35,7 +35,9 @@ RMX project list --refresh                      # 强制重取，不吃缓存
 RMX project show 1 --include trackers --md      # id 或 identifier 均可
 RMX project members 1 --md                      # 成员与角色（memberships，非管理员可用）
 RMX project versions 1 --md                     # 版本/里程碑（--status open|locked|closed|*）
-RMX issue list --project 1 --status "*" --updated-since 2026-11-01 --limit 50
+RMX issue list --project 1 --md                      # 默认只看未关闭（status_id=open）
+RMX issue list --project 1 --status "*" --updated-since 2026-11-01 --limit 50   # 含已关闭，必须显式给 *
+RMX issue list --status closed                       # 只看已关闭
 RMX issue list --project 1 --all                # 自动翻页全量
 RMX issue list --assigned me --compact --fields id,subject,status,assigned_to
 RMX issue show 123 --include journals,children  # 详情（--brief 摘要 / --full 原文）

@@ -68,7 +68,9 @@ def cmd_issue_list(args) -> int:
         query_id = resolvelib.resolve_query(client, args.query, args.project)
         params["query_id"] = query_id
     else:
-        params["status_id"] = args.status or "open"
+        # 任务清单默认只看未关闭：不传 / 传空串都按 open 处理；
+        # 要看全部显式 `--status '*'`，只看已关闭用 `--status closed`
+        params["status_id"] = (args.status or "").strip() or "open"
     if args.assigned:
         params["assigned_to_id"] = args.assigned
     if args.tracker:
@@ -126,11 +128,20 @@ def cmd_issue_list(args) -> int:
     audit_call(args, client, "GET", "/issues.json", params, t0=t0)
     if not args.md and not getattr(args, "full", False):
         issues = [_issue_summary(i) for i in issues]   # 列表默认只回摘要字段，省 token
-    meta = dict(meta, query_id=query_id) if query_id is not None else meta
+    if query_id is not None:
+        meta = dict(meta, query_id=query_id, status_filter=f"query:{query_id}")
+    else:
+        status_filter = params.get("status_id", "open")
+        meta = dict(meta, status_filter=status_filter)
+        if status_filter == "*":
+            warnings_list.append("本次包含已关闭问题（--status '*'）；默认口径是只看未关闭")
     emit(args, issues, meta_with_warnings(meta, warnings_list),
          md=output.md_table(
              ["#", "状态", "跟踪", "进度", "指派", "主题", "到期"],
-             [output.fmt_issue_row(i) for i in issues], "问题列表") if args.md else None)
+             [output.fmt_issue_row(i) for i in issues],
+             "问题列表（未关闭）" if params.get("status_id") == "open"
+             else "问题列表（含已关闭）" if params.get("status_id") == "*"
+             else "问题列表") if args.md else None)
     return EXIT_OK
 def _md_issue(issue: dict, max_desc: int | None) -> str:
     """issue show --md：人读摘要（标题行 + 关键字段 + 描述 + 最近 3 条评论）。"""

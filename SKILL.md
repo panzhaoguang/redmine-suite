@@ -1,6 +1,6 @@
 ---
 name: redmine-suite
-version: 2.25.0
+version: 2.25.1
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 # Redmine Suite
@@ -32,7 +32,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 | 项目配置一览 | `RMX project info 160 --md`（基础/跟踪器/模块/分类/成员/版本，缓存 1h）· `--section members` 只取一段 |
 | 批量改状态 | `RMX issue transition --ids 10772,10773 --to 已解决 --note 完成 --yes`（逐条回报） |
 | 改项目 / 成员 / 版本 | `RMX project update 1 --name 新名 --yes` · `RMX project members 1 --md` · `RMX project versions 1 --md` |
-| 查问题 | `RMX issue list --project 1 --status open --md` · `RMX issue show 123 --md` |
+| 查问题 | `RMX issue list --project 1 --md`（默认只看未关闭）· `RMX issue show 123 --md` |
 | 改问题 / 改状态 | `RMX issue update 123 --assignee 张三 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
 | 关闭 / 重开 / 指派 / 备注 | `RMX issue close 123 --yes` · `RMX issue reopen 123 --yes` · `RMX issue assign 123 --assignee 张三 --yes` · `RMX issue comment 123 --note "进展" --yes` |
 | 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
@@ -64,6 +64,8 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - `project list` 默认只给 `id/identifier/name/status/parent/updated_on` 且 25 条；要原始对象加 `--full`，要全量加 `--all`。结果按参数组合缓存 1 小时（`meta.cache.hit` 标明是否命中），Agent 可直接 Read `cache-<host>-projectlist.json`；`--refresh` 强制重取。
 - `issue show / list` 默认摘要（`status/tracker/priority/assigned_to` 是名称字符串，描述截断 500 字），要原始结构或全文加 `--full`。
 - 一律先窄后宽：先 `--limit`/时间窗/jq 取字段，不够再放开；拿不准就问用户要范围，不要默认全量。
+
+**任务清单默认口径**：`issue list` 不带 `--status` 时只拉**未关闭**（`status_id=open`），空字符串也按 open 处理；要含已关闭必须显式 `--status '*'`（返回会在 `meta.status_filter` 与 `warnings` 里标明），只看已关闭用 `--status closed`。用户说「任务清单 / 我的待办 / 这周的任务」时按默认口径走，回答里注明「未关闭」；只有用户明确说「所有 / 含已关闭 / 查历史」才加 `--status '*'`。用 `--query` 时沿用已存查询自身的过滤，不再叠加默认口径，`meta.status_filter` 会显示成 `query:<id>`。
 
 **已存查询优先**：Redmine 里保存的自定义查询（“我进行中的问题”这类）是用户自己的筛选口径，比临时拼参数更可信。用户说“我关注的那些”“按我设的视图”时，先 `RMX query list` 找 id/名称，再 `issue list --query <id|名称>`；已存查询自带的条件下，冲突的 `--status/--assigned` 等会被忽略并在 `meta.warnings` 说明。数字 id 原样可用，名称支持精确/忽略大小写/唯一子串。
 

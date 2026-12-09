@@ -854,6 +854,25 @@ class TestIssueRead(unittest.TestCase):
     def test_list_default_open_only(self):
         out = parse_out(run_rmx(["issue", "list", "--json"], env_extra=online()))
         self.assertTrue(all(i["status"] for i in out["data"]))
+        self.assertEqual(out["meta"]["status_filter"], "open")
+        full = parse_out(run_rmx(["issue", "list", "--full", "--json"], env_extra=online()))
+        self.assertFalse(any(i["status"]["is_closed"] for i in full["data"]))
+        # 空字符串也按 open 处理，不能变成"全部"
+        out2 = parse_out(run_rmx(["issue", "list", "--status", "", "--json"], env_extra=online()))
+        self.assertEqual(out2["meta"]["status_filter"], "open")
+
+    def test_list_all_status_includes_closed(self):
+        out = parse_out(run_rmx(["issue", "list", "--status", "*", "--full", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["meta"]["status_filter"], "*")
+        self.assertTrue(any(i["status"]["is_closed"] for i in out["data"]))
+        self.assertTrue(any("已关闭" in w for w in out["meta"].get("warnings", [])))
+
+    def test_list_closed_only(self):
+        out = parse_out(run_rmx(["issue", "list", "--status", "closed", "--full", "--json"],
+                                env_extra=online()))
+        self.assertTrue(out["data"])
+        self.assertTrue(all(i["status"]["is_closed"] for i in out["data"]))
 
     def test_list_default_is_summary_projection(self):
         out = parse_out(run_rmx(["issue", "list", "--json"], env_extra=online()))
