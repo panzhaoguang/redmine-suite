@@ -32,6 +32,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lib import audit, config as cfglib, errors as errmod, num, output
+from lib import resolve as resolvelib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -122,6 +123,33 @@ def audit_call(args, client: RedmineClient | None, method, path, params=None,
     audit.log(cmd=args.__dict__.get("rmx_cmd", "unknown"), method=method, path=path,
               params=params, ok=ok, duration_ms=dt, dry_run=dry_run,
               api_key=key, status=status)
+
+
+def normalize_args(args, client, project_id=None) -> None:
+    """把名称类参数就地换成 id：--tracker 任务 / --status 已解决 / --priority 高 /
+    --activity 开发 / --assignee 张三 / --version v1.0.0。数字原样通过。
+
+    解析失败会抛 RedmineError（带可选值清单），不会静默传个错 id 给服务端。
+    """
+    for attr, kind in (("tracker", "tracker"), ("priority", "priority"),
+                       ("status", "status"), ("activity", "activity")):
+        val = getattr(args, attr, None)
+        if val is None or val == "":
+            continue
+        if attr == "status" and str(val) in ("open", "closed", "*"):
+            continue  # 过滤器语义，交给 API
+        setattr(args, attr, resolvelib.resolve_enum(client, kind, val))
+    if getattr(args, "assignee", None) not in (None, ""):
+        args.assignee = resolvelib.resolve_user(client, args.assignee, project_id)
+    if getattr(args, "user", None) not in (None, ""):
+        args.user = resolvelib.resolve_user(client, args.user, project_id)
+    if getattr(args, "version", None) not in (None, ""):
+        args.version = resolvelib.resolve_version(client, project_id, args.version)
+
+
+def default_project_of(cfg) -> str | None:
+    val = (cfg or {}).get("default_project")
+    return str(val) if val not in (None, "") else None
 
 
 def meta_with_warnings(meta: dict | None, warnings: list[str]) -> dict:
@@ -294,7 +322,8 @@ def cmd_config_update(args) -> int:
     cc_password = ...   # 哨兵：未提供=保留旧值
     interactive = sys.stdin.isatty() and not any(
         [args.url, args.ca_bundle, args.ca_clear, args.verify_tls is not None, args.api_key_stdin,
-         new_cc, new_ck, cc_clear, getattr(args, "client_cert_pass_stdin", False)])
+         new_cc, new_ck, cc_clear, getattr(args, "client_cert_pass_stdin", False),
+         getattr(args, "default_project", None), getattr(args, "clear_default_project", False)])
     if interactive:
         print(f"== 变更配置（profile: {profile}，直接回车保持不变）==", file=sys.stderr)
         v = input(f"Redmine 地址（当前: {cfg.get('url')}）: ").strip()
@@ -356,6 +385,13 @@ def cmd_config_update(args) -> int:
     elif new_vt is True:
         prof["verify_tls"] = True
         changed["verify_tls"] = True
+    # 默认项目
+    if getattr(args, "clear_default_project", False):
+        prof.pop("default_project", None)
+        changed["default_project"] = None
+    elif getattr(args, "default_project", None):
+        prof["default_project"] = args.default_project
+        changed["default_project"] = args.default_project
     # mTLS 客户端证书
     if cc_clear:
         prof.pop("client_cert", None)
@@ -1032,6 +1068,11 @@ def _issue_summary(issue: dict) -> dict:
 
 def cmd_issue_list(args) -> int:
     client, cfg = make_client(args)
+    if not args.project:
+        args.project = default_project_of(cfg)
+    if args.project:
+        args.project = resolvelib.resolve_project(client, args.project)
+    normalize_args(args, client, args.project)
     params: dict = {}
     if args.project:
         params["project_id"] = args.project
@@ -1184,11 +1225,17 @@ def cmd_issue_create(args) -> int:
             raise RedmineError("CONFLICT_DESC", "--desc-stdin 不能与 --desc/--desc-file 同时使用",
                                exit_code=EXIT_USAGE)
         args.desc = sys.stdin.read()
-    issue = _issue_payload_from_args(args)
-    if not issue.get("project_id"):
-        raise RedmineError("MISSING_PROJECT", "issue create 需要 --project", exit_code=EXIT_USAGE)
-
     client, cfg = make_client(args)
+    if not args.project:
+        args.project = default_project_of(cfg)
+    if not args.project:
+        raise RedmineError(
+            "MISSING_PROJECT", "issue create 需要 --project",
+            hint="或用 rmx config update --default-project <id|identifier> 设默认项目",
+            exit_code=EXIT_USAGE)
+    args.project = resolvelib.resolve_project(client, args.project)
+    normalize_args(args, client, args.project)
+    issue = _issue_payload_from_args(args)
     path = "/issues.json"
     payload = {"issue": issue}
     if args.dry_run:
@@ -1208,6 +1255,9 @@ def cmd_issue_create(args) -> int:
 
 def cmd_issue_update(args) -> int:
     client, cfg = make_client(args)
+    if args.project:
+        args.project = resolvelib.resolve_project(client, args.project)
+    normalize_args(args, client, args.project)
     issue = _issue_payload_from_args(args)
     if args.clear_assignee:
         issue["assigned_to_id"] = None
@@ -1320,6 +1370,112 @@ def cmd_issue_subtask(args) -> int:
                 "subject": created.get("subject")})
     return EXIT_OK
 
+def _issue_brief(client, args, issue_id, include="allowed_statuses"):
+    t0 = time.time()
+    data = client.get(f"/issues/{issue_id}.json", {"include": include})
+    audit_call(args, client, "GET", f"/issues/{issue_id}.json", {"include": include}, t0=t0)
+    return (data or {}).get("issue", {}) or {}
+
+
+def _apply_status(client, args, issue_id, status_id, note=None):
+    payload: dict = {"issue": {"status_id": status_id}}
+    if note:
+        payload["issue"]["notes"] = note
+    path = f"/issues/{issue_id}.json"
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "PUT", "path": path, "payload": payload})
+        audit_call(args, client, "PUT", path, ok=True, dry_run=True)
+        return EXIT_OK
+    confirm_or_exit(args, f"#{issue_id} 状态改为 {status_id}")
+    t0 = time.time()
+    client.request("PUT", path, body=payload)
+    audit_call(args, client, "PUT", path, t0=t0)
+    emit(args, {"updated": issue_id, "status_id": status_id})
+    return EXIT_OK
+
+
+def _target_status(client, args, issue, want_closed: bool, explicit=None):
+    """在 allowed_statuses 里挑目标状态：显式指定优先，否则取第一个 is_closed 匹配的。"""
+    allowed = issue.get("allowed_statuses") or []
+    if not allowed:
+        raise RedmineError(
+            "TRANSITION_NOT_ALLOWED",
+            f"服务端没有返回可流转状态（可能无权限或工作流限制）",
+            hint="查看可用状态: rmx meta statuses --json；或检查角色-工作流配置",
+            exit_code=errmod.EXIT_INVALID)
+    if explicit not in (None, ""):
+        sid = resolvelib._pick("状态", str(explicit), allowed)
+        return sid
+    pool = [s for s in allowed if bool(s.get("is_closed")) == want_closed]
+    # 同名语义优先：关闭优先 已关闭/关闭/Closed/已完成，重开优先 新建/进行中/Reopened，
+    # 避免把「已拒绝/Rejected」这类状态当成常规关闭目标。
+    prefer = (["已关闭", "关闭", "Closed", "已完成", "Done"] if want_closed
+              else ["新建", "New", "进行中", "In Progress", "Reopened", "重新打开"])
+    if pool:
+        pool.sort(key=lambda s: next((i for i, n in enumerate(prefer)
+                                      if str(s.get("name", "")).lower() == n.lower()),
+                                     len(prefer)))
+    if not pool:
+        raise RedmineError(
+            "TRANSITION_NOT_ALLOWED",
+            f"工作流里没有{'关闭' if want_closed else '重新打开'}可用的目标状态",
+            hint=f"可去: {[s.get('name') for s in allowed]}", exit_code=errmod.EXIT_INVALID)
+    return pool[0].get("id")
+
+
+def cmd_issue_close(args) -> int:
+    client, cfg = make_client(args)
+    issue = _issue_brief(client, args, args.id)
+    sid = _target_status(client, args, issue, True, args.status)
+    return _apply_status(client, args, args.id, sid, args.note)
+
+
+def cmd_issue_reopen(args) -> int:
+    client, cfg = make_client(args)
+    issue = _issue_brief(client, args, args.id)
+    sid = _target_status(client, args, issue, False, args.status)
+    return _apply_status(client, args, args.id, sid, args.note)
+
+
+def cmd_issue_assign(args) -> int:
+    client, cfg = make_client(args)
+    issue = _issue_brief(client, args, args.id, include="")
+    project_id = (issue.get("project") or {}).get("id")
+    uid = resolvelib.resolve_user(client, args.assignee, project_id)
+    payload: dict = {"issue": {"assigned_to_id": uid}}
+    if args.note:
+        payload["issue"]["notes"] = args.note
+    path = f"/issues/{args.id}.json"
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "PUT", "path": path, "payload": payload})
+        audit_call(args, client, "PUT", path, ok=True, dry_run=True)
+        return EXIT_OK
+    confirm_or_exit(args, f"#{args.id} 指派给 {args.assignee}（id={uid}）")
+    t0 = time.time()
+    client.request("PUT", path, body=payload)
+    audit_call(args, client, "PUT", path, t0=t0)
+    emit(args, {"updated": args.id, "assigned_to_id": uid})
+    return EXIT_OK
+
+
+def cmd_issue_comment(args) -> int:
+    client, cfg = make_client(args)
+    payload = {"issue": {"notes": args.note}}
+    if args.private:
+        payload["issue"]["private_notes"] = True
+    path = f"/issues/{args.id}.json"
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "PUT", "path": path, "payload": payload})
+        audit_call(args, client, "PUT", path, ok=True, dry_run=True)
+        return EXIT_OK
+    confirm_or_exit(args, f"给 #{args.id} 加备注（{len(args.note)} 字）")
+    t0 = time.time()
+    client.request("PUT", path, body=payload)
+    audit_call(args, client, "PUT", path, t0=t0)
+    emit(args, {"updated": args.id, "commented": True, "private": bool(args.private)})
+    return EXIT_OK
+
+
 # ================================================================ time
 
 def _time_params(args) -> dict:
@@ -1341,6 +1497,11 @@ def _time_params(args) -> dict:
 
 def cmd_time_list(args) -> int:
     client, cfg = make_client(args)
+    if not args.project:
+        args.project = default_project_of(cfg)
+    if args.project:
+        args.project = resolvelib.resolve_project(client, args.project)
+    normalize_args(args, client, args.project)
     params = _time_params(args)
     t0 = time.time()
     if getattr(args, "limit", None):
@@ -1377,6 +1538,12 @@ def cmd_time_log(args) -> int:
         te["issue_id"] = args.issue
     else:
         te["project_id"] = args.project
+    client, cfg = make_client(args)
+    if args.project:
+        args.project = resolvelib.resolve_project(client, args.project)
+    normalize_args(args, client, args.project)
+    if args.issue is None and args.project:
+        te["project_id"] = args.project
     if args.spent_on:
         te["spent_on"] = args.spent_on
     if args.activity:
@@ -1389,7 +1556,6 @@ def cmd_time_log(args) -> int:
     if args.user:
         te["user_id"] = args.user
 
-    client, cfg = make_client(args)
     path = "/time_entries.json"
     payload = {"time_entry": te}
     if args.dry_run:
@@ -1611,6 +1777,10 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument("--client-cert-clear", action="store_true", help="清除客户端证书配置")
     pu.add_argument("--client-cert-pass-stdin", action="store_true",
                     help="客户端证书密码从 stdin 读（空串表示清除已存密码）")
+    pu.add_argument("--default-project", dest="default_project",
+                    help="默认项目 id / identifier / 名称：issue create 与 issue/time list 不传 --project 时使用")
+    pu.add_argument("--clear-default-project", dest="clear_default_project",
+                    action="store_true", help="清除默认项目")
     pu.set_defaults(func=cmd_config_update)
 
     # ---------------- cert / mtls：证书 ----------------
@@ -1676,8 +1846,8 @@ def build_parser() -> argparse.ArgumentParser:
     p1.add_argument("--project")
     p1.add_argument("--status", help="open(默认)/closed/*/具体状态id")
     p1.add_argument("--assigned", help="用户 id 或 me")
-    p1.add_argument("--tracker")
-    p1.add_argument("--priority")
+    p1.add_argument("--tracker", help="跟踪器 id 或名称")
+    p1.add_argument("--priority", help="优先级 id 或名称")
     p1.add_argument("--parent")
     p1.add_argument("--updated-since", help="YYYY-MM-DD 或 ISO 时间戳")
     p1.add_argument("--due-before")
@@ -1707,6 +1877,26 @@ def build_parser() -> argparse.ArgumentParser:
     p5.add_argument("--to", required=True, help="目标状态 id 或名称")
     p5.add_argument("--note")
     p5.set_defaults(func=cmd_issue_transition)
+    pc1 = psub.add_parser("close", help="关闭问题（按工作流选一个 is_closed 状态）")
+    pc1.add_argument("id", type=int)
+    pc1.add_argument("--note")
+    pc1.add_argument("--status", help="指定关闭状态 id 或名称")
+    pc1.set_defaults(func=cmd_issue_close)
+    pc2 = psub.add_parser("reopen", help="重新打开（选一个非关闭状态）")
+    pc2.add_argument("id", type=int)
+    pc2.add_argument("--note")
+    pc2.add_argument("--status", help="指定目标状态 id 或名称")
+    pc2.set_defaults(func=cmd_issue_reopen)
+    pc3 = psub.add_parser("assign", help="改指派人（--assignee 姓名/login/id/me）")
+    pc3.add_argument("id", type=int)
+    pc3.add_argument("--assignee", required=True)
+    pc3.add_argument("--note")
+    pc3.set_defaults(func=cmd_issue_assign)
+    pc4 = psub.add_parser("comment", help="只加一条备注，不改其他字段")
+    pc4.add_argument("id", type=int)
+    pc4.add_argument("--note", required=True)
+    pc4.add_argument("--private", action="store_true", help="私有备注")
+    pc4.set_defaults(func=cmd_issue_comment)
     p6 = psub.add_parser("subtask", help="建子任务（parent_issue_id，POST /issues.json）")
     p6.add_argument("--parent", type=int, required=True)
     p6.add_argument("--subject", required=True)
@@ -1727,9 +1917,9 @@ def build_parser() -> argparse.ArgumentParser:
     p3.add_argument("--project", type=int)
     p3.add_argument("--hours", type=float, required=True)
     p3.add_argument("--spent-on", dest="spent_on", help="YYYY-MM-DD，默认今天")
-    p3.add_argument("--activity", type=int, help="activity_id（无默认活动时必填，见 meta activities）")
+    p3.add_argument("--activity", help="活动 id 或名称（开发/测试…；无默认活动时必填）")
     p3.add_argument("--comment", help="≤255 字符")
-    p3.add_argument("--user", type=int, help="代他人报工（需相应权限）")
+    p3.add_argument("--user", help="代他人报工：id / login / 姓名 / me（需相应权限）")
     p3.set_defaults(func=cmd_time_log)
     p4 = psub.add_parser("update", help="修改单条耗时（PUT /time_entries/:id.json，先取原值对比）")
     p4.add_argument("id", type=int)
@@ -1776,16 +1966,16 @@ def _add_issue_fields(p, create: bool):
         p.add_argument("--desc-stdin", action="store_true", help="描述从 stdin 读（长 PRD）")
         p.add_argument("--watcher-ids", type=lambda s: [int(x) for x in s.split(",")])
         p.add_argument("--is-private", action="store_true")
-    p.add_argument("--project")
-    p.add_argument("--tracker", type=int)
-    p.add_argument("--priority", type=int)
-    p.add_argument("--category", type=int)
-    p.add_argument("--assignee", type=int)
-    p.add_argument("--version", type=int)
+    p.add_argument("--project", help="项目 id / identifier / 名称")
+    p.add_argument("--tracker", help="跟踪器 id 或名称（任务/缺陷/需求…）")
+    p.add_argument("--priority", help="优先级 id 或名称（普通/高…）")
+    p.add_argument("--category", type=int, help="分类 id")
+    p.add_argument("--assignee", help="指派人：id / login / 姓名 / me")
+    p.add_argument("--version", help="版本 id 或名称（需能确定项目）")
     p.add_argument("--parent", type=int)
     p.add_argument("--estimate", type=float)
     p.add_argument("--due")
-    p.add_argument("--status", type=int)
+    p.add_argument("--status", help="状态 id 或名称（已解决/已关闭…）")
     p.add_argument("--progress", type=int)
     p.add_argument("--cf", action="append", help="自定义字段: <字段id>=<值>")
     p.add_argument("--note")

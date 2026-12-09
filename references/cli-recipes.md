@@ -20,6 +20,19 @@ RMX time list --project 1 --from 2026-11-01 --to 2026-11-30 --md
 RMX meta statuses                               # statuses/trackers/priorities/activities
 ```
 
+## 名称解析（不必先查 id）
+
+```bash
+RMX issue create --project 其他清华工作 --subject "x" --tracker 任务 --assignee 张三 --priority 高
+RMX issue list --project vpp-dr --tracker 需求 --status 进行中
+RMX time log --issue 123 --hours 2 --activity 开发 --user 张三
+RMX project show 企业门户            # id / identifier / 名称 都行
+RMX config update --default-project 其他清华工作    # 之后可以不写 --project
+```
+
+找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
+用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
+
 ## 写入（先 dry-run，再加 --yes）
 
 ```bash
@@ -28,6 +41,10 @@ RMX issue create --project 1 --subject "标题" --tracker 1 --desc-file prd.md -
 echo "长描述…" | RMX issue create --project 1 --subject "x" --tracker 1 --desc-stdin --yes
 RMX issue update 123 --assignee 10 --priority 3 --due 2026-12-31 --progress 60 --note "备注" --yes
 RMX issue transition 123 --to "已解决" --yes      # --to 接状态 id 或名称，受工作流限制
+RMX issue close 123 --yes                        # 自动挑 is_closed 状态（优先 已解决/已关闭）
+RMX issue reopen 123 --yes                       # 自动挑非关闭状态
+RMX issue assign 123 --assignee 张三 --yes        # 姓名/login/id/me
+RMX issue comment 123 --note "进展" [--private] --yes
 RMX issue subtask --parent 123 --subject "子任务" --tracker 6 --yes   # 不传 --project 时继承父任务项目
 RMX time log --issue 123 --hours 1.5 --comment "联调" --activity 9 --yes
 RMX time log --project 1 --hours 2 --spent-on 2026-12-08 --yes   # --issue 与 --project 二选一

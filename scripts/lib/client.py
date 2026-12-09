@@ -76,6 +76,10 @@ class RedmineClient:
                 body: dict | None = None, raw_body: bytes | None = None,
                 retry: bool | None = None) -> dict | list | None:
         """执行一次请求。4xx/5xx 抛 RedmineError；返回解析后的 JSON 或 None(204)。"""
+        # 路径里的中文/空格必须先百分号编码，否则 urllib 抛 UnicodeEncodeError
+        # （项目名、版本名、wiki 标题都可能带中文）
+        if any(ord(ch) > 126 for ch in path) or " " in path:
+            path = urllib.parse.quote(path, safe="/%?&=+:,")
         url = self.base_url + path
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)

@@ -1,0 +1,200 @@
+# -*- coding: utf-8 -*-
+"""名称 → id 解析。
+
+Redmine 的 REST 接口只认数字 id，但人（和 Agent）记的是「任务 / 已解决 / 开发 / 张三」。
+这里统一把名称换成 id：数字原样通过，名称做精确 → 忽略大小写 → 唯一子串三级匹配，
+多个候选项直接报错并列出候选，绝不猜。
+
+枚举列表带磁盘缓存（默认 1 小时），避免每次调用都多打一次请求。
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+from .errors import EXIT_USAGE, RedmineError
+
+# kind -> (端点, 响应键)
+KINDS = {
+    "tracker": ("/trackers.json", "trackers"),
+    "status": ("/issue_statuses.json", "issue_statuses"),
+    "priority": ("/enumerations/issue_priorities.json", "issue_priorities"),
+    "activity": ("/enumerations/time_entry_activities.json", "time_entry_activities"),
+}
+
+_MEM: dict[str, tuple[float, list]] = {}
+TTL = 3600
+
+
+def _home() -> Path:
+    return Path(os.environ.get("REDMINE_SUITE_HOME") or (Path.home() / ".redmine-suite"))
+
+
+def _cache_file(client, kind: str) -> Path:
+    slug = (getattr(client, "base_url", "") or "").replace("/", "_").replace(":", "_")
+    d = _home() / "cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"enum-{slug}-{kind}.json"
+
+
+def _load_cached(client, kind: str) -> list | None:
+    path = _cache_file(client, kind)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if time.time() - raw.get("ts", 0) > TTL:
+            return None
+        return raw.get("items")
+    except (OSError, ValueError):
+        return None
+
+
+def _store_cached(client, kind: str, items: list) -> None:
+    try:
+        _cache_file(client, kind).write_text(
+            json.dumps({"ts": int(time.time()), "items": items}, ensure_ascii=False),
+            encoding="utf-8")
+    except OSError:
+        pass
+
+
+def enum_items(client, kind: str, refresh: bool = False) -> list:
+    """取枚举列表（内存 → 磁盘 → HTTP）。"""
+    path, key = KINDS[kind]
+    ck = f"{getattr(client, 'base_url', '')}|{kind}"
+    if not refresh:
+        hit = _MEM.get(ck)
+        if hit and time.time() - hit[0] <= TTL:
+            return hit[1]
+        cached = _load_cached(client, kind)
+        if cached is not None:
+            _MEM[ck] = (time.time(), cached)
+            return cached
+    data = client.get(path) or {}
+    items = data.get(key, []) or []
+    _MEM[ck] = (time.time(), items)
+    _store_cached(client, kind, items)
+    return items
+
+
+def _pick(kind: str, value: str, items: list, field: str = "id"):
+    low = value.strip().lower()
+    exact = [i for i in items if str(i.get("name", "")) == value]
+    ci = [i for i in items if str(i.get("name", "")).lower() == low]
+    sub = [i for i in items if low in str(i.get("name", "")).lower()]
+    for group in (exact, ci, sub):
+        if len(group) == 1:
+            return group[0].get(field)
+        if len(group) > 1:
+            names = [i.get("name") for i in group]
+            raise RedmineError(
+                "AMBIGUOUS_NAME", f"{kind}「{value}」有多个匹配: {names}",
+                hint=f"用 id 或写全名称。可选: {[i.get('name') for i in items]}",
+                exit_code=EXIT_USAGE)
+    raise RedmineError(
+        "UNKNOWN_NAME", f"找不到 {kind}「{value}」",
+        hint=f"可选值: {[i.get('name') for i in items]}",
+        exit_code=EXIT_USAGE)
+
+
+def resolve_enum(client, kind: str, value):
+    """把枚举名称换成 id；数字原样返回。"""
+    if value in (None, ""):
+        return None
+    s = str(value).strip()
+    if s.isdigit():
+        return int(s)
+    return _pick(kind, s, enum_items(client, kind))
+
+
+def resolve_project(client, value):
+    """项目 id / identifier / 名称 → 数字 id（只想原样传的可不调用）。"""
+    if value in (None, ""):
+        return None
+    s = str(value).strip()
+    if s.isdigit():
+        return int(s)
+    try:
+        data = client.get(f"/projects/{s}.json") or {}
+        pid = (data.get("project") or {}).get("id")
+        if pid:
+            return pid
+    except Exception:  # noqa: BLE001 - 标识符查不到就走名称匹配，不让网络/编码异常冒到用户面前
+        pass
+    # 再按名称在项目列表里找（分页拉全量，项目多时一次 limit=100 不够）
+    try:
+        projects, _meta = client.get_all("/projects.json")
+    except Exception:  # noqa: BLE001
+        projects = (client.get("/projects.json", {"limit": 100}) or {}).get("projects", [])
+    hits = [p for p in projects if p.get("name") == s or p.get("identifier") == s]
+    if not hits:
+        hits = [p for p in projects if s.lower() in str(p.get("name", "")).lower()]
+    if len(hits) == 1:
+        return hits[0].get("id")
+    if not hits:
+        raise RedmineError("UNKNOWN_NAME", f"找不到项目「{value}」",
+                           hint="用 rmx project list 查看可用项目", exit_code=EXIT_USAGE)
+    raise RedmineError("AMBIGUOUS_NAME",
+                       f"项目「{value}」有多个匹配: {[h.get('name') for h in hits]}",
+                       exit_code=EXIT_USAGE)
+
+
+def resolve_user(client, value, project_id=None):
+    """用户 id / login / 姓名 / me → id。
+
+    普通账号读不到 /users.json，所以先查项目成员（memberships），管理员再兜底 /users.json。
+    """
+    if value in (None, ""):
+        return None
+    s = str(value).strip()
+    if s.isdigit():
+        return int(s)
+    if s.lower() in ("me", "我"):
+        me = client.whoami() or {}
+        if not me.get("id"):
+            raise RedmineError("UNKNOWN_NAME", "无法从 current.json 取到自己的 id",
+                               exit_code=EXIT_USAGE)
+        return me["id"]
+
+    candidates: list[dict] = []
+    if project_id:
+        try:
+            members, _meta = client.get_all(f"/projects/{project_id}/memberships.json")
+            for m in members:
+                u = m.get("user") or m.get("group") or {}
+                candidates.append({"id": u.get("id"), "name": u.get("name"),
+                                   "login": u.get("login")})
+        except RedmineError:
+            pass
+    if not candidates:
+        try:
+            data = client.get("/users.json", {"name": s, "status": "*", "limit": 100}) or {}
+            for u in data.get("users", []):
+                candidates.append({"id": u.get("id"),
+                                   "name": f"{u.get('lastname', '')}{u.get('firstname', '')}".strip(),
+                                   "login": u.get("login")})
+        except RedmineError:
+            pass
+    if not candidates:
+        raise RedmineError(
+            "UNKNOWN_NAME", f"找不到用户「{value}」",
+            hint="普通账号只能解析项目成员；用 rmx project members <项目> 查看可指派的人",
+            exit_code=EXIT_USAGE)
+    return _pick("用户", s, candidates, field="id")
+
+
+def resolve_version(client, project_id, value):
+    """版本名称 → fixed_version_id；me/none 保持原样（Redmine 过滤器语义）。"""
+    if value in (None, ""):
+        return None
+    s = str(value).strip()
+    if s.isdigit() or s in ("me", "none"):
+        return int(s) if s.isdigit() else s
+    if not project_id:
+        raise RedmineError("VERSION_NEEDS_PROJECT",
+                           "按名称指定版本时需要 --project（或配置 default_project）",
+                           exit_code=EXIT_USAGE)
+    data = client.get(f"/projects/{project_id}/versions.json", {"status": "*"}) or {}
+    versions = data.get("versions", []) or []
+    return _pick("版本", s, versions)

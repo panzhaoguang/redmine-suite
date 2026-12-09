@@ -1,9 +1,9 @@
 ---
 name: redmine-suite
-description: "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题(issue)查询/新建/修改/状态流转/子任务、耗时查记改。用于任何 Redmine 读写。"
+description: "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题(issue)查询/新建/修改/状态流转/关闭/重开/指派/备注/子任务、耗时查记改。参数一律支持 id 或名称。用于任何 Redmine 读写。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -25,7 +25,8 @@ metadata:
 | 看项目 | `RMX project list --md` · `RMX project show 1 --md` |
 | 改项目 / 成员 / 版本 | `RMX project update 1 --name 新名 --yes` · `RMX project members 1 --md` · `RMX project versions 1 --md` |
 | 查问题 | `RMX issue list --project 1 --status open --md` · `RMX issue show 123 --md` |
-| 改问题 / 改状态 | `RMX issue update 123 --assignee 5 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
+| 改问题 / 改状态 | `RMX issue update 123 --assignee 张三 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
+| 关闭 / 重开 / 指派 / 备注 | `RMX issue close 123 --yes` · `RMX issue reopen 123 --yes` · `RMX issue assign 123 --assignee 张三 --yes` · `RMX issue comment 123 --note "进展" --yes` |
 | 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
 | 查 / 记 / 改耗时 | `RMX time list --issue 123 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
@@ -33,6 +34,10 @@ metadata:
 | 其他端点兜底 | `RMX raw --path /issue_statuses.json` |
 
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes，非交互加 `--yes`）→ 审计日志。
+
+**参数写名称就行**：`--project 其他清华工作|vpp-dr`、`--tracker 任务`、`--status 已解决`、`--priority 高`、`--activity 开发`、`--assignee 张三|me`、`--version v1.0.0`。解析不到会报 `UNKNOWN_NAME` 并列出可选值，多义报 `AMBIGUOUS_NAME`，绝不猜。
+
+**默认项目**：`RMX config update --default-project <id|identifier|名称>` 后，`issue create/list`、`time list` 不传 `--project` 时自动用它。
 
 ## 1. 配置（首次 / 变更）
 

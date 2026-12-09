@@ -336,6 +336,99 @@ class TestIssueWrite(unittest.TestCase):
         self.assertEqual(parse_err(p)["error"]["code"], "TRANSITION_NOT_ALLOWED")
 
 
+class TestNameResolution(unittest.TestCase):
+    """名称 → id：命令里可以直接写中文/英文名称，不必先查 id。"""
+
+    def test_tracker_name(self):
+        out = parse_out(run_rmx(["issue", "create", "--project", "1", "--subject", "x",
+                                 "--tracker", "需求", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["tracker_id"], 3)
+
+    def test_priority_name(self):
+        out = parse_out(run_rmx(["issue", "create", "--project", "1", "--subject", "x",
+                                 "--priority", "High", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["priority_id"], 5)
+
+    def test_status_name(self):
+        out = parse_out(run_rmx(["issue", "create", "--project", "1", "--subject", "x",
+                                 "--status", "Closed", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["status_id"], 5)
+
+    def test_assignee_by_name(self):
+        out = parse_out(run_rmx(["issue", "create", "--project", "1", "--subject", "x",
+                                 "--assignee", "成员1号", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["assigned_to_id"], 11)
+
+    def test_activity_by_name(self):
+        out = parse_out(run_rmx(["time", "log", "--issue", "1", "--hours", "1",
+                                 "--activity", "开发", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["time_entry"]["activity_id"], 9)
+
+    def test_user_by_name(self):
+        out = parse_out(run_rmx(["time", "log", "--project", "1", "--hours", "1",
+                                 "--user", "成员0号", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["time_entry"]["user_id"], 10)
+
+    def test_unknown_name_lists_choices(self):
+        p = run_rmx(["issue", "create", "--project", "1", "--subject", "x",
+                     "--tracker", "不存在的跟踪器", "--dry-run", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        err = parse_err(p)
+        self.assertEqual(err["error"]["code"], "UNKNOWN_NAME")
+        self.assertIn("Bug", err["error"]["hint"])
+
+    def test_project_name_with_space_and_cjk(self):
+        out = parse_out(run_rmx(["issue", "create", "--project", "VPP DR 平台",
+                                 "--subject", "x", "--dry-run", "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["project_id"], 1)
+
+    def test_project_identifier(self):
+        out = parse_out(run_rmx(["issue", "create", "--project", "vpp-dr",
+                                 "--subject", "x", "--dry-run", "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["project_id"], 1)
+
+
+class TestDefaultProject(unittest.TestCase):
+    def test_default_project_used_when_omitted(self):
+        home = tempfile.mkdtemp(prefix="rmx-dp-")
+        env = online(REDMINE_SUITE_HOME=home)
+        run_rmx(["config", "init", "--url", BASE, "--api-key-stdin", "--json"],
+                env_extra=env, stdin="k\n")
+        p = run_rmx(["config", "update", "--default-project", "2", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = parse_out(run_rmx(["issue", "create", "--subject", "x", "--dry-run", "--json"],
+                                env_extra=env))
+        self.assertEqual(out["data"]["payload"]["issue"]["project_id"], 2)
+
+
+class TestShortcuts(unittest.TestCase):
+    def test_close_picks_closed_status(self):
+        out = parse_out(run_rmx(["issue", "close", "1", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["status_id"], 5)
+
+    def test_reopen_picks_open_status(self):
+        out = parse_out(run_rmx(["issue", "reopen", "1", "--dry-run", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["status_id"], 2)
+
+    def test_assign_by_name(self):
+        out = parse_out(run_rmx(["issue", "assign", "1", "--assignee", "成员0号",
+                                 "--dry-run", "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["assigned_to_id"], 10)
+
+    def test_comment(self):
+        out = parse_out(run_rmx(["issue", "comment", "1", "--note", "hi", "--dry-run",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["notes"], "hi")
+
+
 class TestTime(unittest.TestCase):
     def test_entries_mixed_hours(self):
         out = parse_out(run_rmx(["time", "list", "--json"], env_extra=online()))

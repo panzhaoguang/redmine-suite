@@ -214,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
             issue = make_issue(iid if iid < TOTAL_ISSUES else 1)
             issue["id"] = iid
             if "allowed_statuses" in include:
-                issue["allowed_statuses"] = [STATUSES[1], STATUSES[2], STATUSES[4]]
+                issue["allowed_statuses"] = [STATUSES[1], STATUSES[2], STATUSES[3]]
             if "journals" in include:
                 issue["journals"] = [{
                     "id": 1, "user": {"id": 2, "name": "张三"}, "notes": "备注示例",
