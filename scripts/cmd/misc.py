@@ -543,6 +543,13 @@ def cmd_rules(args) -> int:
          md=output.md_table(["类别", "项", "来源"], rows, "生效规则") if args.md else None)
     return EXIT_OK
 
+def _ident_txt(args) -> str:
+    """身份一行：panzhaoguang（潘昭光）。显示名只从 config.json 取，不参与判定。"""
+    prof = cfglib.resolve_profile(getattr(args, "profile", None))
+    disp = (cfglib._load_config_file().get("profiles", {}).get(prof, {}) or {}).get("display_name")
+    return f"{prof}（{disp}）" if disp else prof
+
+
 def cmd_profile(args) -> int:
     """企业自定义信息：show / refresh / path（数据就在 cache 目录，不另存副本）。"""
     sub = getattr(args, "profile_cmd", None) or "show"
@@ -588,7 +595,8 @@ def cmd_profile(args) -> int:
              "hint": "全量明细用 --full；rmx 自己按 1 小时重取，Agent 直接 Read 可用 7 天"}
     emit(args, brief, {"stale": st["stale"]},
          md=output.md_table(["项", "值"],
-                            [["存储目录", brief["path"]],
+                            [["身份", _ident_txt(args)],
+                             ["存储目录", brief["path"]],
                              ["各类条数", counts_txt],
                              ["最旧一份", f"{brief['oldest_days']} 天前（Agent 阈值 {brief['agent_ttl_days']} 天）"],
                              ["rmx 取数阈值", f"{brief['command_ttl_min']} 分钟"],

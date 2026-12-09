@@ -24,7 +24,8 @@ from lib import profile as profilelib, rules as ruleslib, tz as tzlib
 from lib import resolve as resolvelib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
-from lib.secrets import backend_name, remove_credential, save_credential
+from lib.secrets import (backend_name, remove_credential, rename_credential,
+                         save_credential)
 from lib.cli import (
     EXIT_AUTH,
     EXIT_NET,
@@ -135,6 +136,7 @@ def cmd_config_show(args) -> int:
     masked = ("***" + key[-4:]) if key and len(key) >= 8 else None
     result = {
         "profile": cfg["profile"],
+        "display_name": cfg.get("display_name"),
         "data_dir": str(cfglib.profile_dir(cfg["profile"])),
         "url": cfg.get("url"),
         "api_key": masked,
@@ -177,6 +179,62 @@ def cmd_config_rm(args) -> int:
     emit(args, {"profile": args.profile,
                 "config_removed": existed_cfg, "credential_removed": existed_vault})
     return EXIT_OK
+def cmd_config_rename(args) -> int:
+    """重命名身份：改 config.json 键、搬用户目录、迁凭据、留审计。
+
+    历史审计日志不改写（那段时间确实是旧名字在干活），只记一条 rename。
+    """
+    old = cfglib.resolve_profile(getattr(args, "old", None))
+    new = (args.new or "").strip()
+    if not new:
+        raise RedmineError("BAD_ARGUMENTS", "新身份名不能为空", exit_code=EXIT_USAGE)
+    if any(ch in new for ch in "/\\\0") or new in (".", ".."):
+        raise RedmineError("BAD_PROFILE_NAME", f"身份名不能含路径分隔符: {new}",
+                           hint="建议直接用 Redmine login，如 panzhaoguang", exit_code=EXIT_USAGE)
+    if new == old:
+        raise RedmineError("BAD_ARGUMENTS", "新旧身份名相同", exit_code=EXIT_USAGE)
+    known = cfglib.list_profiles()
+    if old not in known:
+        raise RedmineError("PROFILE_NOT_FOUND", f"身份不存在: {old}",
+                           hint="现有身份：" + "、".join(known) + "；用 --from <旧名> 指定",
+                           exit_code=EXIT_USAGE)
+    if new in known:
+        raise RedmineError("PROFILE_EXISTS", f"身份已存在: {new}",
+                           hint="换个名字，或先 config rm 掉旧的", exit_code=EXIT_USAGE)
+
+    data = cfglib._load_config_file()
+    profiles = data.setdefault("profiles", {})
+    entry = profiles.pop(old, None) or {}
+
+    # 凭据条目改名要在搬目录之前（条目键就是身份名）
+    credential = rename_credential(old, new)
+    dirs = [d for d in cfglib.candidate_dirs(old) if d.is_dir()]
+
+    profiles[new] = entry
+    cfglib.save_config_file(data)
+
+    dest = cfglib.profile_dir(new)
+    moved = []
+    for src in dirs:
+        target = dest
+        if src.name != old and src.parent.name == cfglib.USERS_DIR:  # 兼容旧一级布局
+            target = cfglib.home_dir() / cfglib.USERS_DIR / new
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            shutil.move(str(src), str(target))
+            moved.append(str(src))
+    cfglib.ensure_layout(new)
+
+    audit.log("config rename", "LOCAL", f"{old} -> {new}", {"moved": moved},
+              ok=True, profile=new)
+    emit(args, {"from": old, "to": new, "moved": moved,
+                "credential_migrated": credential,
+                "data_dir": str(dest),
+                "note": "历史 audit.log 行里的 profile 字段仍是旧名，属正常"},
+         {"credential_migrated": credential})
+    return EXIT_OK
+
+
 def cmd_profiles(args) -> int:
     emit(args, {"profiles": cfglib.list_profiles(),
                 "current": cfglib.resolve_profile(args.profile)})
@@ -192,7 +250,8 @@ def cmd_config_update(args) -> int:
     interactive = sys.stdin.isatty() and not any(
         [args.url, args.ca_bundle, args.ca_clear, args.verify_tls is not None, args.api_key_stdin,
          new_cc, new_ck, cc_clear, getattr(args, "client_cert_pass_stdin", False),
-         getattr(args, "default_project", None), getattr(args, "clear_default_project", False)])
+         getattr(args, "default_project", None), getattr(args, "clear_default_project", False),
+         getattr(args, "display_name", None), getattr(args, "clear_display_name", False)])
     if interactive:
         print(f"== 变更配置（profile: {profile}，直接回车保持不变）==", file=sys.stderr)
         v = input(f"Redmine 地址（当前: {cfg.get('url')}）: ").strip()
@@ -254,6 +313,13 @@ def cmd_config_update(args) -> int:
     elif new_vt is True:
         prof["verify_tls"] = True
         changed["verify_tls"] = True
+    # 显示名（中文名），只影响输出
+    if getattr(args, "clear_display_name", False):
+        prof.pop("display_name", None)
+        changed["display_name"] = None
+    elif getattr(args, "display_name", None):
+        prof["display_name"] = args.display_name.strip()
+        changed["display_name"] = prof["display_name"]
     # 默认项目
     if getattr(args, "clear_default_project", False):
         prof.pop("default_project", None)

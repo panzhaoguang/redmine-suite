@@ -487,6 +487,50 @@ class TestConfigAndAuth(unittest.TestCase):
         self.assertNotIn("plain-key", p.stdout)
         self.assertIn("***", p.stdout)
 
+    def test_display_name_roundtrip(self):
+        home = tempfile.mkdtemp(prefix="rmx-disp-")
+        run_rmx(["config", "init", "--url", BASE, "--api-key-stdin"],
+                env_extra={"REDMINE_SUITE_HOME": home}, stdin="k-disp\n")
+        p = run_rmx(["config", "update", "--display-name", "潘昭光", "--json"],
+                    env_extra={"REDMINE_SUITE_HOME": home})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = parse_out(run_rmx(["config", "show", "--json"],
+                                env_extra={"REDMINE_SUITE_HOME": home}))
+        self.assertEqual(out["data"]["display_name"], "潘昭光")
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["profiles"]["default"]["display_name"], "潘昭光")
+
+    def test_config_rename_moves_dir_and_credential(self):
+        home = tempfile.mkdtemp(prefix="rmx-rename-")
+        run_rmx(["config", "init", "--url", BASE, "--api-key-stdin"],
+                env_extra={"REDMINE_SUITE_HOME": home}, stdin="k-rename\n")
+        old_dir = udir(home, profile="default")
+        self.assertTrue(old_dir.is_dir())
+        p = run_rmx(["config", "rename", "panzhaoguang", "--json"],
+                    env_extra={"REDMINE_SUITE_HOME": home})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = parse_out(p)
+        self.assertTrue(out["data"]["credential_migrated"])
+        self.assertFalse(old_dir.exists())
+        self.assertTrue(udir(home, profile="panzhaoguang").is_dir())
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        self.assertIn("panzhaoguang", cfg["profiles"])
+        self.assertNotIn("default", cfg["profiles"])
+        # 凭据跟着走：新身份能直接读到 Key
+        p = run_rmx(["config", "show", "--profile", "panzhaoguang", "--json"],
+                    env_extra={"REDMINE_SUITE_HOME": home})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("***", p.stdout)
+        # 重名要挡住
+        q = run_rmx(["config", "rename", "panzhaoguang", "--json"],
+                    env_extra={"REDMINE_SUITE_HOME": home})
+        self.assertNotEqual(q.returncode, 0)
+        self.assertIn(parse_err(q)["error"]["code"], {"PROFILE_EXISTS", "BAD_ARGUMENTS"})
+        # 唯一身份时，不带 --profile 也解析到它，不会再凭空建 default
+        r = run_rmx(["config", "show", "--json"],
+                    env_extra={"REDMINE_SUITE_HOME": home})
+        self.assertEqual(parse_out(r)["data"]["profile"], "panzhaoguang")
+
     def test_setup_needs_config_without_env(self):
         p = run_rmx(["setup", "--json"])
         self.assertEqual(p.returncode, 0)

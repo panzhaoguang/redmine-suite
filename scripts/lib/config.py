@@ -33,7 +33,9 @@ VALID_CONFIG_KEYS = {"url", "ca_bundle", "verify_tls", "default_project",
                      # mTLS 客户端证书（路径为非敏感项，密码走保险箱/环境变量，不进 config.json）
                      "client_cert", "client_key", "client_cert_password",
                      # 服务器时区（spent_on 的默认口径）：'+08:00' / 'UTC+8' / '8'
-                     "server_tz"}
+                     "server_tz",
+                     # 人的中文名/显示名，仅用于输出可读性，不参与任何判定
+                     "display_name"}
 
 
 def home_dir() -> Path:
@@ -172,8 +174,20 @@ def ensure_layout(profile: str) -> Path:
 
 
 def resolve_profile(name: str | None = None) -> str:
-    """身份解析：显式 --profile > REDMINE_PROFILE > default。"""
-    return (name or os.environ.get("REDMINE_PROFILE") or "default").strip() or "default"
+    """身份解析：显式 --profile > REDMINE_PROFILE > 唯一身份 > default。
+
+    只配了一个身份时直接用它，避免「改名后忘记加 --profile 又凭空建个
+    default」；配了两个以上就回到 default，让调用方显式指定。
+    """
+    if name and name.strip():
+        return name.strip()
+    env = (os.environ.get("REDMINE_PROFILE") or "").strip()
+    if env:
+        return env
+    names = list(_load_config_file().get("profiles", {}).keys())
+    if len(names) == 1:
+        return names[0]
+    return "default"
 
 
 def _load_config_file() -> dict:
@@ -238,6 +252,7 @@ def load_profile(name: str | None = None) -> dict:
         "client_cert_password": None,
         "default_project": cfg_file.get("default_project"),
         "server_tz": cfg_file.get("server_tz"),
+        "display_name": cfg_file.get("display_name"),
     }
 
     # layer3: config.json（最低）。注意：client_cert_password 属敏感项，

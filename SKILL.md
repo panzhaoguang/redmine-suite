@@ -1,6 +1,6 @@
 ---
 name: redmine-suite
-version: 2.21.0
+version: 2.22.0
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 # Redmine Suite
@@ -18,7 +18,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 目标版本：Redmine **6.x 实测**；5.x 的 `queries`/部分集合接口未验证，4.x 未验证
 - 权限：管理员可用全部功能；普通账号少了「用户名单」与部分成员接口，`resolve user` 会自动退回项目成员
 - 运行时目录默认 `~/.redmine-suite`（Windows 为 `%LOCALAPPDATA%\redmine-suite`），只读环境用 `REDMINE_SUITE_HOME` 指到可写目录
-- **身份由 agent 决定，rmx 只认 `--profile`**（不替调用方记默认身份）。每条命令显式带 `--profile <login>`，不带就是 `default`。目录两级：`~/.redmine-suite/sites/<企业>/users/<login>/`——企业（一个 Redmine 网址）共用证书与实例枚举，用户之间凭据/账号级缓存/个人规则/审计各自独立；旧布局首次运行自动迁移，原件改名 `*.pre-2.19.bak` 保留
+- **身份由 agent 决定，rmx 只认 `--profile`**（不替调用方记默认身份）。每条命令显式带 `--profile <login>`；只配了一个身份时 rmx 直接用它，配了两个以上不带才回落 `default`。目录两级：`~/.redmine-suite/sites/<企业>/users/<login>/`——企业（一个 Redmine 网址）共用证书与实例枚举，用户之间凭据/账号级缓存/个人规则/审计各自独立；旧布局首次运行自动迁移，原件改名 `*.pre-2.19.bak` 保留
 - 落地自检：`RMX doctor` 逐项报 python / config / credential / dns / tls / client_cert / openssl / rules / profile / timezone / auth / permission / api_enabled / version / clock / proxy（0 fail 才算通）
 
 本版本保留**基础操作**及全部有原生 REST 端点的操作：认证与证书、项目查询/改基本信息/成员/版本、问题查改建、状态流转、子任务、耗时查记改、枚举、raw 兜底。纯客户端聚合类（报表、日报周报、任务树、负载、耗时汇总、常用项目偏好）不包含；批量报工/批量流转属基础操作，保留。
@@ -74,8 +74,9 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 2. 写入（Key 走管道，永不进命令行）：`echo <KEY> | RMX config init --url https://<地址> --api-key-stdin`
 3. 自检：`RMX doctor`；只看身份用 `RMX me`。
 4. 换地址/Key/CA/客户端证书：`RMX config update [--url ... | --ca-bundle ...]`，Key 同走 `--api-key-stdin`。
-5. **换人（多身份）**：每个身份各配一次 `RMX config init --profile <名字> --url ... --api-key-stdin`；之后所有命令显式带 `--profile <名字>`，随时切、无需重新登录。`RMX config profiles` 看在册身份，`RMX config show --profile <名字>` 看该身份指向哪个实例与目录（`data_dir`）。profile 名建议直接用 login，目录就是 `sites/<企业>/users/<login>/`。删掉某人：`RMX config rm --profile <名字>`。
+5. **换人（多身份）**：每个身份各配一次 `RMX config init --profile <名字> --url ... --api-key-stdin`；之后所有命令显式带 `--profile <名字>`，随时切、无需重新登录。`RMX config profiles` 看在册身份，`RMX config show --profile <名字>` 看该身份指向哪个实例与目录（`data_dir`）。profile 名建议直接用 login，目录就是 `sites/<企业>/users/<login>/`。删掉某人：`RMX config rm --profile <名字>`；改名字（连同目录与凭据一起搬）：`RMX config rename <新名> --from <旧名>`。
    `--as <login>` 是**代查**（管理员专用，服务端可能静默忽略），不是换身份；换身份只认 `--profile`。
+   想把中文名显示出来：`RMX config update --display-name 潘昭光`（只影响输出，如 `config show`、`profile show` 的身份行）。
    默认身份由 **agent 自己记**：新会话先读 `~/.redmine-suite/identities.md`（若存在），首行 `default: <profile>` 就是默认；没有该文件或用户当场指定别人，就先问一句再用，并把结论写回该文件。rmx 不读这个文件。
 6. mTLS（服务端报 `400 No required SSL certificate was sent` 才需要）：`RMX mtls <user.p12> --yes` 一步完成 p12→PEM→挂载→验证；加密私钥加 `--pass-stdin`。只转格式可用 `RMX cert from-p12`。
 

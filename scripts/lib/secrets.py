@@ -209,6 +209,46 @@ def load_credential(profile: str) -> dict | None:
     raise OSError(f"凭据条目算法 {entry.get('alg')} 与当前平台后端 {backend} 不匹配")
 
 
+def rename_credential(old: str, new: str) -> bool:
+    """把凭据条目从 old 改名到 new。
+
+    文件后端：保险箱文件里 `profiles` 的键就是身份名，光搬目录不改键，
+    新身份就读不到（表现为「改名后要重新 init」）。所以在搬目录之前先改键。
+    keychain 后端：条目按 service 名存放，需要取值重建。
+    """
+    ok = False
+    for d in config.candidate_dirs(old) or [config.profile_dir(old)]:
+        vault = d / config.SECRETS_FILE
+        if not vault.exists():
+            continue
+        try:
+            data = json.loads(vault.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        profiles = data.get("profiles", {})
+        if old not in profiles:
+            continue
+        profiles[new] = profiles.pop(old)
+        try:
+            vault.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.chmod(vault, 0o600)
+            ok = True
+        except OSError:
+            pass
+    if backend_name() == "keychain":
+        entry = None
+        try:
+            entry = load_credential(new) or load_credential(old)
+        except Exception:
+            entry = None
+        if entry:
+            save_credential(new, entry.get("url") or "", entry.get("api_key") or "",
+                            client_cert_password=entry.get("client_cert_password"))
+            remove_credential(old)
+            ok = True
+    return ok
+
+
 def remove_credential(profile: str) -> bool:
     """删掉该身份在所有已知目录里的凭据条目。
 

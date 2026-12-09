@@ -32,6 +32,7 @@ EXIT_USAGE = errmod.EXIT_USAGE
 
 from cmd.config import (
     cmd_config_init,
+    cmd_config_rename,
     cmd_config_show,
     cmd_config_test,
     cmd_config_rm,
@@ -177,6 +178,10 @@ def build_parser() -> argparse.ArgumentParser:
     p3.set_defaults(func=cmd_config_test)
     p4 = psub.add_parser("rm")
     p4.set_defaults(func=cmd_config_rm)
+    pn = psub.add_parser("rename", help="重命名身份：改配置键 + 搬目录 + 迁凭据")
+    pn.add_argument("new", help="新身份名（建议用 Redmine login，如 panzhaoguang）")
+    pn.add_argument("--from", dest="old", help="被改的身份名（默认当前解析出的身份）")
+    pn.set_defaults(func=cmd_config_rename)
     p5 = psub.add_parser("profiles")
     p5.set_defaults(func=cmd_profiles)
     pu = psub.add_parser("update", help="变更地址/Key/CA证书/客户端证书/TLS（交互式，回车保持不变）")
@@ -203,6 +208,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Agent 直接读缓存可接受的天数（默认 7；只影响提醒，rmx 仍按 1 小时取数）")
     pu.add_argument("--clear-agent-cache-days", dest="clear_agent_cache_days",
                     action="store_true", help="恢复默认 7 天")
+    pu.add_argument("--display-name", dest="display_name",
+                    help="中文名/显示名（只用于输出可读性，如 潘昭光）")
+    pu.add_argument("--clear-display-name", dest="clear_display_name",
+                    action="store_true", help="清除显示名")
     pu.add_argument("--clear-server-tz", dest="clear_server_tz", action="store_true",
                     help="清除服务器时区记录（退回本地日期口径）")
     pu.set_defaults(func=cmd_config_update)

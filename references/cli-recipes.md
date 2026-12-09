@@ -292,6 +292,8 @@ RMX time delete 54298 --yes
 RMX setup                                       # 已配置回 already_configured；--force 重新引导
 echo <KEY> | RMX config init --url https://redmine.corp.cn --ca-bundle ca.pem --api-key-stdin
 RMX config update --url https://新地址            # 单项变更；Key 用 --api-key-stdin
+RMX config update --display-name 潘昭光            # 给身份加中文名（只影响输出）
+RMX config rename panzhaoguang --from default     # 改身份名：配置键、目录、凭据条目一起搬
 echo <KEY> | RMX config update --api-key-stdin   # 只换 Key
 RMX config show --show-source                   # 证据来源；Key 只显末 4 位
 RMX config test                                 # 连通 + 认证
