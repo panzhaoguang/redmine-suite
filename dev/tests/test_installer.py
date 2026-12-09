@@ -18,12 +18,8 @@ INSTALLER = str(ROOT / "dev" / "install.py")
 
 
 def current_version() -> str:
-    """动态读套件版本（SKILL.md 的 metadata.version），避免测试与版本号硬耦合。"""
-    text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-    m = re.search(r'^\s*version:\s*["\']?([^"\'\s#]+)', text, re.M)
-    if not m:
-        raise RuntimeError("SKILL.md 缺 version")
-    return m.group(1)
+    """动态读套件版本（_meta.json 的 version），避免测试与版本号硬耦合。"""
+    return json.loads((ROOT / "_meta.json").read_text(encoding="utf-8"))["version"]
 
 
 def run_installer(args, env_extra=None):
@@ -63,9 +59,8 @@ class TestInstaller(unittest.TestCase):
         target = Path(self.skills) / "redmine-suite"
         self.assertTrue((target / "SKILL.md").is_file())
         self.assertTrue((target / "scripts" / "rmx.py").is_file())
-        ver = [l for l in (target / "SKILL.md").read_text().splitlines()
-               if l.strip().startswith("version:")][0]
-        self.assertIn(current_version(), ver)
+        ver = json.loads((target / "_meta.json").read_text(encoding="utf-8"))["version"]
+        self.assertEqual(current_version(), ver)
         # 排除项不应被复制：缓存、仓库元数据、测试目录
         self.assertFalse(list(target.rglob("__pycache__")))
         self.assertFalse((target / "tests").exists())

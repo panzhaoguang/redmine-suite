@@ -115,16 +115,7 @@ RMX time list --group 清源.技术创新部 --from 2026-12-01 --to 2026-12-07 -
 
 ## 本地缓存与刷新
 
-| 数据 | 缓存文件 | 寿命 | 内容 |
-|---|---|---|---|
-| 项目 | `cache-<host>-project.json` | 1h | id/identifier/name/status/parent（94 条约 13KB） |
-| 已存查询 | `cache-<host>-query.json` | 1h | id/name/is_public/project_id |
-| 群组/部门 | `cache-<host>-group.json` | 1h | id/name |
-| 用户 | `cache-<host>-user.json` | 1h | id/name/login（需管理员，否则 403） |
-| 项目成员 | `cache-<host>-members-<项目id>.json` | 1h | membership_id/user_id/name/login/type/roles（普通账号即可） |
-| 枚举 | `cache-<host>-{status,tracker,priority,activity}.json` | 1h | id/name |
-
-文件结构：`{"ts": <unix 时间戳>, "items": [ ... ]}`，可直接 Read。
+缓存策略、寿命与「名单不进对话」的原则见 SKILL.md §2；这里只列命令与文件落点。
 
 ```bash
 RMX cache path                      # 缓存目录
@@ -135,10 +126,9 @@ RMX cache sync --if-stale           # 只刷过期的（定时任务用）
 RMX --refresh issue list ...        # 单次绕过缓存
 ```
 
-- 全局 `--refresh`：`RMX --refresh issue list --project 其他清华工作` 跳过缓存重取
-- 解析失败自动刷新一次：新建项目/查询后立刻可用，不用等过期
-- `RMX project update` 成功会清掉项目缓存
-- 缓存只服务名称解析，任何读写仍走服务器；不确定名单是否最新就 `--refresh`
+- 文件命名 `cache-<host>-<kind>.json`（项目成员、项目配置包再带 id），结构 `{"v":2,"ts":…,"items":[…]}`，可直接 Read
+- `RMX project update` 成功会清项目缓存；解析失败自动刷新一次，新建项目/查询后立刻可用
+- 缓存只服务名称解析，任何读写仍走服务器；不确定是否最新就 `--refresh`
 
 ## 已存查询（自定义 filter）
 

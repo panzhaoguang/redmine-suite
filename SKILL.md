@@ -103,4 +103,6 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 
 - 完整参数与用法：`references/cli-recipes.md`；API 端点与 6.x 差异：`references/api-endpoints.md`
 - 证书/mTLS 排障：`references/ca-and-tls.md`；凭据存放与脱敏：`references/credential-security.md`
+- 代码结构：`scripts/rmx.py` 只放 parser 与分发；`scripts/lib/cli.py` 共享层（客户端、确认门禁、审计、归一、输出）；`scripts/cmd/{config,project,issue,time,misc}.py` 按领域实现。改某个命令只读对应文件
 - `scripts/lib/client.py` 已内置分页、耗时分数兼容、权限降级；写解析前先读它
+- `dev/` 不是技能产物：`dev/tests` 回归用例、`dev/mock` 桩服务器、`dev/install.py` 安装器

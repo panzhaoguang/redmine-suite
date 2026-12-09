@@ -35,14 +35,25 @@ PY = sys.executable
 
 def openssl_env() -> dict:
     """复用生产代码的 provider 路径推导，顺便验证它在本机确实可用。"""
-    return load_rmx_module()._openssl_env()
+    return load_cmd_config()._openssl_env()
 
 
-def load_rmx_module():
-    spec = importlib.util.spec_from_file_location("rmx_under_test", RMX)
+def _load(name: str, rel: str):
+    """按文件路径加载内部模块（2.13.2 起实现分布到 lib/cli.py 与 cmd/*）。"""
+    if str(SKILL_DIR / "scripts") not in sys.path:
+        sys.path.insert(0, str(SKILL_DIR / "scripts"))
+    spec = importlib.util.spec_from_file_location(name, SKILL_DIR / "scripts" / rel)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def load_lib_cli():
+    return _load("rmx_lib_cli", "lib/cli.py")
+
+
+def load_cmd_config():
+    return _load("rmx_cmd_config", "cmd/config.py")
 
 
 class Fixture:
@@ -98,39 +109,39 @@ class Fixture:
 class TestKeySanitizer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.rmx = load_rmx_module()
+        cls.lib_cli = load_lib_cli()
 
     def test_01_ctrl_v_prefix_removed(self):
-        clean, info = self.rmx.sanitize_api_key("\x16" + "a" * 40)
+        clean, info = load_lib_cli().sanitize_api_key("\x16" + "a" * 40)
         self.assertEqual(clean, "a" * 40)
         self.assertEqual(info["removed_control_chars"], 1)
         self.assertTrue(info["is_40hex"])
 
     def test_02_legal_key_unchanged(self):
         key = "0123456789abcdef" * 2 + "01234567"
-        clean, info = self.rmx.sanitize_api_key(key)
+        clean, info = load_lib_cli().sanitize_api_key(key)
         self.assertEqual(clean, key)
         self.assertEqual(info["removed_control_chars"], 0)
         self.assertTrue(info["is_40hex"])
 
     def test_03_surrounding_whitespace(self):
-        clean, info = self.rmx.sanitize_api_key("  " + "A" * 40 + "\r\n")
+        clean, info = load_lib_cli().sanitize_api_key("  " + "A" * 40 + "\r\n")
         self.assertEqual(clean, "A" * 40)
         self.assertEqual(info["removed_control_chars"], 0)
 
     def test_04_only_control_chars(self):
-        clean, info = self.rmx.sanitize_api_key("\x16\x00\x7f")
+        clean, info = load_lib_cli().sanitize_api_key("\x16\x00\x7f")
         self.assertEqual(clean, "")
         self.assertEqual(info["removed_control_chars"], 3)
         self.assertFalse(info["is_40hex"])
 
     def test_05_empty(self):
-        clean, info = self.rmx.sanitize_api_key("")
+        clean, info = load_lib_cli().sanitize_api_key("")
         self.assertEqual(clean, "")
         self.assertFalse(info["is_40hex"])
 
     def test_06_printable_nonhex_not_deleted(self):
-        clean, info = self.rmx.sanitize_api_key("g" * 40)
+        clean, info = load_lib_cli().sanitize_api_key("g" * 40)
         self.assertEqual(clean, "g" * 40)
         self.assertEqual(info["removed_control_chars"], 0)
         self.assertFalse(info["is_40hex"])
@@ -183,8 +194,7 @@ class TestP12AutoLegacy(unittest.TestCase):
 
     def test_10_rc2_p12_auto_legacy_no_flag(self):
         out = Fixture.root / "out-rc2.pem"
-        rmx = load_rmx_module()
-        diag = rmx.convert_p12(Fixture.rc2, out)
+        diag = load_cmd_config().convert_p12(Fixture.rc2, out)
         self.assertTrue(diag["legacy"], diag)
         self.assertEqual(diag["attempts"], 2, diag)
         self.assertTrue(out.is_file())
@@ -195,8 +205,7 @@ class TestP12AutoLegacy(unittest.TestCase):
 
     def test_11_normal_p12_no_legacy(self):
         out = Fixture.root / "out-aes.pem"
-        rmx = load_rmx_module()
-        diag = rmx.convert_p12(Fixture.normal, out)
+        diag = load_cmd_config().convert_p12(Fixture.normal, out)
         self.assertFalse(diag["legacy"], diag)
         self.assertEqual(diag["attempts"], 1, diag)
         ssl.create_default_context().load_cert_chain(certfile=str(out))

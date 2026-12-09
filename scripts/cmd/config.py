@@ -1,0 +1,717 @@
+# -*- coding: utf-8 -*-
+"""rmx cmd/config.py — 认证与证书：config / cert / mtls / setup / doctor。
+
+本文件由 AI 拆分生成（2.13.2 结构化整改），逻辑未改，需人工复核。
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
+from lib import resolve as resolvelib
+from lib.client import RedmineClient
+from lib.errors import EXIT_CONFIRM, RedmineError
+from lib.secrets import backend_name, remove_credential, save_credential
+from lib.cli import (
+    EXIT_AUTH,
+    EXIT_NET,
+    EXIT_OK,
+    EXIT_USAGE,
+    audit_call,
+    confirm_or_exit,
+    emit,
+    make_client,
+    sanitize_api_key,
+)
+
+def cmd_config_init(args) -> int:
+    args.profile = args.profile or "default"
+    if not args.url:
+        args.url = input("Redmine 地址（如 https://redmine.example.com）: ").strip()
+    if not args.api_key_stdin:
+        api_key = getpass.getpass("API Key（输入不回显，也可用 echo <key> | rmx config init --api-key-stdin）: ")
+    else:
+        api_key = sys.stdin.readline()
+    api_key, key_info = sanitize_api_key(api_key)
+    if not api_key:
+        raise RedmineError("NO_API_KEY", "未提供 API Key",
+                           hint="在 Redmine 「我的账号」页右侧获取；或用管道: echo <key> | rmx config init --api-key-stdin",
+                           exit_code=EXIT_AUTH)
+    if not args.url.startswith(("http://", "https://")):
+        raise RedmineError("BAD_URL", f"url 缺少 http(s):// 前缀: {args.url}", exit_code=EXIT_USAGE)
+
+    verify_tls = not args.no_verify_tls
+    if args.no_verify_tls:
+        if not args.yes:
+            print(f"即将为 profile [{args.profile}] 关闭 TLS 校验（verify_tls=false），"
+                  "存在中间人风险。确认请输入 yes:", file=sys.stderr)
+            if input().strip().lower() != "yes":
+                print("已取消。", file=sys.stderr)
+                return EXIT_OK
+
+    # 写非敏感项到 config.json
+    data = cfglib._load_config_file()
+    profiles = data.setdefault("profiles", {})
+    prof = profiles.setdefault(args.profile, {})
+    prof["url"] = args.url.rstrip("/")
+    prof["verify_tls"] = verify_tls
+    if args.ca_bundle:
+        prof["ca_bundle"] = os.path.expanduser(args.ca_bundle)
+    # mTLS 客户端证书（增量添加，不影响已有 url/key/verify_tls）
+    cert_password = None
+    if args.client_cert:
+        cert_path = Path(os.path.expanduser(args.client_cert))
+        if not cert_path.exists():
+            raise RedmineError("CLIENT_CERT_NOT_FOUND",
+                               f"客户端证书文件不存在: {args.client_cert}",
+                               exit_code=EXIT_USAGE)
+        key_path = None
+        if args.client_key:
+            key_path = Path(os.path.expanduser(args.client_key))
+            if not key_path.exists():
+                raise RedmineError("CLIENT_KEY_NOT_FOUND",
+                                   f"客户端私钥文件不存在: {args.client_key}",
+                                   exit_code=EXIT_USAGE)
+        prof["client_cert"] = str(cert_path)
+        if key_path:
+            prof["client_key"] = str(key_path)
+        if args.client_cert_pass_stdin:
+            cert_password = sys.stdin.readline().strip() or None
+    elif args.client_key:
+        raise RedmineError("CLIENT_CERT_REQUIRED",
+                           "--client-key 需与 --client-cert 同时提供", exit_code=EXIT_USAGE)
+    cfglib.save_config_file(data)
+
+    # 写 key 到保险箱（证书密码一并加密保存；密码只经 stdin，不进 argv/日志）
+    backend = save_credential(args.profile, args.url.rstrip("/"), api_key,
+                              client_cert_password=cert_password)
+
+    result = {
+        "profile": args.profile, "url": prof["url"],
+        "credential_backend": backend,
+        "verify_tls": verify_tls,
+        "secrets_file": str(cfglib.home_dir() / cfglib.SECRETS_FILE),
+        "note": "API Key 已加密保存；config show 只显示末 4 位。",
+    }
+    if key_info["removed_control_chars"]:
+        result["key_sanitized"] = key_info
+        result["key_note"] = (f"已从 API Key 中清除 {key_info['removed_control_chars']} 个控制字符"
+                              "（常见于 bash read -s 输入时按了 Ctrl+V）；若非预期请重新输入。")
+    if not key_info["is_40hex"]:
+        result["key_format_warning"] = ("清洗后不是 40 位十六进制；Redmine 标准 API Key 为 "
+                                        "40 位 hex，认证失败时请核对。")
+    # 立即验证
+    loaded = cfglib.load_profile(args.profile)
+    if loaded["config"].get("api_key"):
+        try:
+            client = RedmineClient(loaded["config"])
+            me = client.whoami()
+            result["verified"] = True
+            result["login"] = me.get("login")
+            result["admin"] = bool(me.get("admin"))
+        except RedmineError as e:
+            result["verified"] = False
+            result["verify_error"] = e.message
+            result["verify_hint"] = e.hint
+    emit(args, result)
+    return EXIT_OK
+def cmd_config_show(args) -> int:
+    loaded = cfglib.load_profile(args.profile)
+    cfg, sources = loaded["config"], loaded["sources"]
+    key = cfg.get("api_key")
+    masked = ("***" + key[-4:]) if key and len(key) >= 8 else None
+    result = {
+        "profile": cfg["profile"],
+        "url": cfg.get("url"),
+        "api_key": masked,
+        "ca_bundle": cfg.get("ca_bundle"),
+        "verify_tls": cfg.get("verify_tls"),
+        "client_cert": cfg.get("client_cert"),
+        "client_key": cfg.get("client_key"),
+        "client_cert_password": ("***" if cfg.get("client_cert_password") else None),
+        "default_project": cfg.get("default_project"),
+        "sources": sources,
+        "credential_backend": backend_name(),
+        "home": str(cfglib.home_dir()),
+    }
+    if args.show_source is False:
+        result.pop("sources")
+    emit(args, result)
+    return EXIT_OK
+def cmd_config_test(args) -> int:
+    client, cfg = make_client(args)
+    t0 = time.time()
+    try:
+        me = client.whoami()
+        audit_call(args, client, "GET", "/users/current.json", ok=True, t0=t0)
+        emit(args, {"ok_auth": True, "login": me.get("login"),
+                    "user_id": me.get("id"), "admin": bool(me.get("admin")),
+                    "name": f"{me.get('firstname', '')} {me.get('lastname', '')}".strip()})
+        return EXIT_OK
+    except RedmineError as e:
+        audit_call(args, client, "GET", "/users/current.json", ok=False, t0=t0, status=e.status)
+        raise
+def cmd_config_rm(args) -> int:
+    existed_cfg = False
+    data = cfglib._load_config_file()
+    if args.profile in data.get("profiles", {}):
+        del data["profiles"][args.profile]
+        cfglib.save_config_file(data)
+        existed_cfg = True
+    existed_vault = remove_credential(args.profile)
+    emit(args, {"profile": args.profile,
+                "config_removed": existed_cfg, "credential_removed": existed_vault})
+    return EXIT_OK
+def cmd_profiles(args) -> int:
+    emit(args, {"profiles": cfglib.list_profiles(), "current": args.profile or "default"})
+    return EXIT_OK
+def cmd_config_update(args) -> int:
+    """变更已有 profile 的地址 / Key / CA 证书 / TLS 开关，回车保持不变。"""
+    loaded = cfglib.load_profile(args.profile)
+    cfg = loaded["config"]
+    profile = cfg["profile"]
+    new_url, new_ca, ca_clear, new_vt, new_key = args.url, args.ca_bundle, args.ca_clear, args.verify_tls, None
+    new_cc, new_ck, cc_clear = getattr(args, "client_cert", None), getattr(args, "client_key", None), getattr(args, "client_cert_clear", False)
+    cc_password = ...   # 哨兵：未提供=保留旧值
+    interactive = sys.stdin.isatty() and not any(
+        [args.url, args.ca_bundle, args.ca_clear, args.verify_tls is not None, args.api_key_stdin,
+         new_cc, new_ck, cc_clear, getattr(args, "client_cert_pass_stdin", False),
+         getattr(args, "default_project", None), getattr(args, "clear_default_project", False)])
+    if interactive:
+        print(f"== 变更配置（profile: {profile}，直接回车保持不变）==", file=sys.stderr)
+        v = input(f"Redmine 地址（当前: {cfg.get('url')}）: ").strip()
+        if v:
+            new_url = v
+        v = input(f"CA 证书路径（当前: {cfg.get('ca_bundle') or '无'}，输入 clear 清除）: ").strip()
+        if v.lower() == "clear":
+            ca_clear = True
+        elif v:
+            new_ca = v
+        v = input(f"客户端证书 PEM（当前: {cfg.get('client_cert') or '无（mTLS 站点才需要）'}，输入 clear 清除）: ").strip()
+        if v.lower() == "clear":
+            cc_clear = True
+        elif v:
+            new_cc = v
+        if new_cc:
+            v = input("客户端私钥 PEM（证书已含私钥可回车跳过）: ").strip()
+            if v:
+                new_ck = v
+        v = getpass.getpass("新 API Key（回车保持不变）: ")
+        if v:
+            new_key = v
+        v = input(f"TLS 校验（当前: {cfg.get('verify_tls')}，回车保持 / yes / no）: ").strip().lower()
+        if v == "yes":
+            new_vt = True
+        elif v == "no":
+            new_vt = False
+    key_info = None
+    if args.api_key_stdin:
+        new_key, key_info = sanitize_api_key(sys.stdin.readline())
+        if not new_key:
+            raise RedmineError("NO_API_KEY", "stdin 读入的 API Key 清洗后为空",
+                               hint="重新输入；bash read -s 下不要按 Ctrl+V", exit_code=EXIT_AUTH)
+    elif new_key:
+        new_key, key_info = sanitize_api_key(new_key)
+    if getattr(args, "client_cert_pass_stdin", False):
+        cc_password = sys.stdin.readline().strip()  # 空串=清除已存密码
+
+    data = cfglib._load_config_file()
+    prof = data.setdefault("profiles", {}).setdefault(profile, {})
+    changed: dict = {}
+    if new_url:
+        if not new_url.startswith(("http://", "https://")):
+            raise RedmineError("BAD_URL", f"url 缺少 http(s):// 前缀: {new_url}", exit_code=EXIT_USAGE)
+        prof["url"] = new_url.rstrip("/")
+        changed["url"] = prof["url"]
+    if ca_clear:
+        prof.pop("ca_bundle", None)
+        changed["ca_bundle"] = None
+    elif new_ca:
+        ca_path = Path(os.path.expanduser(new_ca))
+        if not ca_path.exists():
+            raise RedmineError("CA_NOT_FOUND", f"CA 证书文件不存在: {new_ca}", exit_code=EXIT_USAGE)
+        prof["ca_bundle"] = str(ca_path)
+        changed["ca_bundle"] = str(ca_path)
+    if new_vt is False:
+        prof["verify_tls"] = False
+        changed["verify_tls"] = False
+    elif new_vt is True:
+        prof["verify_tls"] = True
+        changed["verify_tls"] = True
+    # 默认项目
+    if getattr(args, "clear_default_project", False):
+        prof.pop("default_project", None)
+        changed["default_project"] = None
+    elif getattr(args, "default_project", None):
+        prof["default_project"] = args.default_project
+        changed["default_project"] = args.default_project
+    # mTLS 客户端证书
+    if cc_clear:
+        prof.pop("client_cert", None)
+        prof.pop("client_key", None)
+        changed["client_cert"] = None
+        changed["client_key"] = None
+    elif new_cc:
+        cc_path = Path(os.path.expanduser(new_cc))
+        if not cc_path.exists():
+            raise RedmineError("CLIENT_CERT_NOT_FOUND",
+                               f"客户端证书文件不存在: {new_cc}", exit_code=EXIT_USAGE)
+        prof["client_cert"] = str(cc_path)
+        changed["client_cert"] = str(cc_path)
+        if new_ck:
+            ck_path = Path(os.path.expanduser(new_ck))
+            if not ck_path.exists():
+                raise RedmineError("CLIENT_KEY_NOT_FOUND",
+                                   f"客户端私钥文件不存在: {new_ck}", exit_code=EXIT_USAGE)
+            prof["client_key"] = str(ck_path)
+            changed["client_key"] = str(ck_path)
+        else:
+            prof.pop("client_key", None)
+            changed.pop("client_key", None)
+    if new_key or cc_password is not ...:
+        url_for_vault = prof.get("url") or cfg.get("url")
+        if not url_for_vault:
+            raise RedmineError("NO_URL", "尚未配置 Redmine 地址，先提供 --url", exit_code=EXIT_USAGE)
+        key_for_vault = new_key or cfg.get("api_key")
+        if not key_for_vault:
+            raise RedmineError("NO_API_KEY", "尚无 API Key 可保存，先用 config init", exit_code=EXIT_AUTH)
+        backend = save_credential(profile, url_for_vault, key_for_vault,
+                                  client_cert_password=(cc_password if cc_password is not ...
+                                                        else None))
+        if new_key:
+            changed["api_key"] = "***" + new_key[-4:]
+            changed["credential_backend"] = backend
+        if cc_password is not ...:
+            changed["client_cert_password"] = "***" if cc_password else "(已清除)"
+    if not changed:
+        emit(args, {"changed": {}, "note": "无变更"})
+        return EXIT_OK
+    cfglib.save_config_file(data)
+
+    result = {"profile": profile, "changed": changed}
+    if key_info and key_info["removed_control_chars"]:
+        result["key_sanitized"] = key_info
+        result["key_note"] = (f"已从 API Key 中清除 {key_info['removed_control_chars']} 个控制字符"
+                              "（常见于 bash read -s 输入时按了 Ctrl+V）。")
+    if key_info and not key_info["is_40hex"]:
+        result["key_format_warning"] = ("清洗后不是 40 位十六进制；Redmine 标准 API Key 为 "
+                                        "40 位 hex，认证失败时请核对。")
+    loaded2 = cfglib.load_profile(profile)
+    if loaded2["config"].get("api_key") and loaded2["config"].get("url"):
+        try:
+            me = RedmineClient(loaded2["config"]).whoami()
+            result.update({"verified": True, "login": me.get("login")})
+        except RedmineError as e:
+            result.update({"verified": False, "verify_error": e.message, "verify_hint": e.hint})
+            if e.exit_code == EXIT_NET:
+                result["fix"] = "疑似证书问题：确认 CA 证书为完整链（服务器证书→中间→根），或运行 config update --ca-bundle <路径>"
+            elif e.code == "MTLS_CLIENT_CERT_REQUIRED":
+                result["fix"] = "站点强制 mTLS：直接运行 rmx mtls <证书.p12> --yes（一步完成转换与挂载）"
+    emit(args, result)
+    return EXIT_OK
+def _openssl_env() -> dict:
+    """给 openssl 子进程补 legacy provider 路径（Git for Windows 的 openssl 3.x 需要）。
+
+    用户不必再手工 `export OPENSSL_MODULES=/mingw64/lib/ossl-modules`。
+    注意布局差异：PortableGit/Git for Windows 的 openssl.exe 在 usr/bin，
+    legacy.dll 却在 mingw64/lib/ossl-modules，不能只用 exe 同级推导。
+    """
+    env = os.environ.copy()
+    if env.get("OPENSSL_MODULES"):
+        return env
+    exe = shutil.which("openssl")
+    candidates = []
+    if exe:
+        root = Path(exe).parent.parent.parent          # .../PortableGit/usr/bin/openssl.exe → .../PortableGit
+        candidates += [
+            root / "mingw64" / "lib" / "ossl-modules",  # Git for Windows / PortableGit
+            Path(exe).parent.parent / "lib" / "ossl-modules",
+            root / "usr" / "lib" / "ossl-modules",
+        ]
+    for c in candidates:
+        if c.is_dir():
+            env["OPENSSL_MODULES"] = str(c)
+            return env
+    # 兜底：MSYS 路径原生 Python 的 is_dir() 判不了，但 MSYS openssl 能自行解析
+    if os.name == "nt" and exe and "git" in str(exe).lower():
+        env["OPENSSL_MODULES"] = "/mingw64/lib/ossl-modules"
+    return env
+def convert_p12(p12: Path, out_path: Path, password_stdin: bytes | None = None,
+                force_legacy: bool = False) -> dict:
+    """p12/pfx → PEM（证书+私钥同文件），自动处理这类证书的两个固定坑。
+
+    1. Git for Windows 的 openssl 3.x 需 OPENSSL_MODULES 才能加载 legacy provider；
+    2. Windows 导出的 p12 常用 RC2-40 加密，openssl 3.x 默认报 unsupported，
+       需追加 -legacy。先按常规试，命中特征再自动回退，无需用户判断或加参数。
+
+    返回诊断 {"legacy": bool, "attempts": int, "modules_path": str|None}。
+    """
+    if not shutil.which("openssl"):
+        raise RedmineError("OPENSSL_MISSING", "未找到 openssl 可执行文件",
+                           hint="安装 OpenSSL（Git for Windows 自带 /usr/bin/openssl），"
+                                "或手动转换后用 config update --client-cert 指向 PEM",
+                           exit_code=EXIT_USAGE)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    env = _openssl_env()
+    passin = ["-passin", "stdin"] if password_stdin is not None else ["-passin", "pass:"]
+    base = ["openssl", "pkcs12", "-in", str(p12), "-nodes", *passin]
+    attempts = [True] if force_legacy else [False, True]
+    last_err = b""
+    for i, legacy in enumerate(attempts, 1):
+        cmd = base + (["-legacy"] if legacy else []) + ["-out", str(out_path)]
+        try:
+            proc = subprocess.run(cmd, input=password_stdin, env=env,
+                                  capture_output=True, timeout=60)
+        except Exception as e:
+            raise RedmineError("OPENSSL_FAILED", f"调用 openssl 失败: {e}",
+                               exit_code=EXIT_USAGE)
+        if proc.returncode == 0:
+            os.chmod(out_path, 0o600)
+            return {"legacy": legacy, "attempts": i,
+                    "modules_path": env.get("OPENSSL_MODULES")}
+        last_err = proc.stderr or b""
+        low = last_err.lower()
+        # 密码错误不是算法问题，不回退 legacy，直接给可操作提示
+        if (b"mac verify" in low or b"invalid password" in low
+                or b"wrong password" in low):
+            break
+        if not (b"rc2" in low or b"unsupported" in low or b"legacy" in low
+                or b"digital envelope" in low):
+            break
+    txt = last_err.decode("utf-8", "replace").strip()[:300]
+    hint = "" if password_stdin is not None else "若 p12 有密码，用 --pass-stdin 从 stdin 传入。"
+    raise RedmineError("P12_CONVERT_FAILED", f"p12 转 PEM 失败: {txt or 'openssl 返回非零'}",
+                       hint=hint + "已自动尝试 -legacy；仍失败请确认 openssl 的 legacy provider 可用。",
+                       exit_code=EXIT_USAGE)
+def _pem_loadable(out_path: Path) -> tuple[bool, str]:
+    try:
+        ssl.create_default_context().load_cert_chain(certfile=str(out_path))
+        return True, "证书链可被 Python ssl 加载"
+    except ssl.SSLError as e:
+        return False, f"PEM 已生成但 ssl 加载告警: {e}"
+def cmd_cert_from_p12(args) -> int:
+    """p12 → PEM 转换；RC2/3DES 老算法自动回退 -legacy，无需手工加参数。"""
+    p12 = Path(os.path.expanduser(args.p12))
+    if not p12.exists():
+        raise RedmineError("P12_NOT_FOUND", f"p12 文件不存在: {args.p12}",
+                           exit_code=EXIT_USAGE)
+    out_path = (Path(os.path.expanduser(args.out))
+                if args.out else cfglib.ensure_dirs() / "certs" / "client.pem")
+    password_stdin = None
+    if args.pass_stdin:
+        password_stdin = sys.stdin.readline().rstrip("\r\n").encode("utf-8") or b"\n"
+    diag = convert_p12(p12, out_path, password_stdin=password_stdin,
+                       force_legacy=args.legacy)
+    loadable, detail = _pem_loadable(out_path)
+    result = {
+        "out": str(out_path),
+        "chmod": "0600",
+        "loadable_by_ssl": loadable,
+        "legacy_used": diag["legacy"],
+        "next_steps": [
+            "一步到位可改用: rmx mtls <p12路径>（转换 + 挂载 + 验证）",
+            f"手动挂载: rmx config update --client-cert {out_path} --yes",
+            "然后 rmx doctor 验证 auth 恢复 200",
+        ],
+        "note": "私钥已 0600 保护；请勿将此 PEM 放入 skill 目录或提交到任何仓库。",
+    }
+    if not loadable:
+        result["warning"] = detail + "（若为加密私钥，需再配置密码）"
+    emit(args, result)
+    return EXIT_OK
+def cmd_mtls_setup(args) -> int:
+    """一步完成 mTLS 客户端证书配置：p12 → PEM → 挂载到 profile → 验证。
+
+    专用于「前置网关强制双向 TLS + 客户端证书以 p12/pfx 提供」这一类站点；
+    普通单向 TLS 站点不需要本命令。RC2 老算法 p12 自动回退 -legacy。
+    写操作走 dry-run → 确认(--yes) → 执行 三态门禁。
+    """
+    profile = args.profile or "default"
+    p12 = Path(os.path.expanduser(args.p12))
+    if not p12.exists():
+        raise RedmineError("P12_NOT_FOUND", f"p12 文件不存在: {args.p12}",
+                           exit_code=EXIT_USAGE)
+    out_path = (Path(os.path.expanduser(args.out))
+                if args.out else cfglib.ensure_dirs() / "certs" / "client.pem")
+    if getattr(args, "dry_run", False):
+        emit(args, {"dry_run": True, "plan": {
+            "profile": profile, "p12": str(p12), "pem": str(out_path),
+            "steps": ["转换 p12 → PEM（自动识别 RC2 老算法）",
+                      "写入 profile 的 client_cert", "用现有 URL/Key 做一次认证验证"]},
+            "note": "预览模式：未写 PEM、未修改配置。"})
+        return EXIT_OK
+    password_stdin = None
+    if args.pass_stdin:
+        password_stdin = sys.stdin.readline().rstrip("\r\n").encode("utf-8") or b"\n"
+    confirm_or_exit(args, f"mtls: 把 {p12.name} 转为 PEM 并挂载到 profile [{profile}]")
+    diag = convert_p12(p12, out_path, password_stdin=password_stdin)
+    loadable, _detail = _pem_loadable(out_path)
+
+    data = cfglib._load_config_file()
+    prof = data.setdefault("profiles", {}).setdefault(profile, {})
+    prof["client_cert"] = str(out_path)
+    cfglib.save_config_file(data)
+
+    verified: dict = {"skipped": "尚未配置 URL 或 API Key，先跑 rmx setup / config init"}
+    loaded = cfglib.load_profile(profile)
+    if loaded["config"].get("url") and loaded["config"].get("api_key"):
+        try:
+            me = RedmineClient(loaded["config"]).whoami()
+            verified = {"ok": True, "login": me.get("login")}
+        except RedmineError as e:
+            verified = {"ok": False, "error": e.message, "hint": e.hint}
+    emit(args, {
+        "profile": profile, "pem": str(out_path), "chmod": "0600",
+        "legacy_used": diag["legacy"], "loadable_by_ssl": loadable,
+        "attached": True, "verified": verified,
+        "next_steps": ["rmx doctor", "rmx me"],
+        "note": "私钥仅存于用户数据目录（0600），不进 skill 目录 / 审计 / 聊天。",
+    })
+    return EXIT_OK
+def cmd_setup(args) -> int:
+    """首次使用引导：地址 → CA 证书 → API Key → 常用项目。已配置则提示变更方式。"""
+    profile = args.profile or os.environ.get("REDMINE_PROFILE") or "default"
+    loaded = cfglib.load_profile(profile)
+    cfg = loaded["config"]
+    if cfg.get("url") and cfg.get("api_key") and not args.force:
+        emit(args, {"status": "already_configured", "profile": profile,
+                    "url": cfg.get("url"),
+                    "hint": "变更地址/Key/证书用: rmx config update；重新引导: rmx setup --force"})
+        return EXIT_OK
+    if args.non_interactive or not sys.stdin.isatty():
+        emit(args, {"status": "needs_config", "profile": profile,
+                    "agent_guide": {
+                        "collect": [
+                            {"field": "url", "ask": "Redmine 地址（如 https://redmine.example.com）", "required": True},
+                            {"field": "api_key", "ask": "API Key（「我的账号」页右侧；只走 stdin/getpass，不进命令行/聊天记录）", "required": True},
+                            {"field": "p12", "ask": "p12/pfx 路径（仅站点强制 mTLS 时；一条命令即可: rmx mtls <路径> --yes）", "required": False},
+                        ],
+                        "write_cmd": "echo <API_KEY> | {py} {script} config init --url <地址> --api-key-stdin",
+                        "mtls_cmd": "{py} {script} mtls <p12路径> --yes",
+                        "verify": ["{py} {script} doctor", "{py} {script} me"],
+                        "key_hint": "bash read -s 输入时不要按 Ctrl+V（会混入 0x16 导致 nginx 400）；程序会自动清洗并提示。",
+                    },
+                    "steps": [
+                        "echo <你的APIKey> | py -3 scripts/rmx.py config init --url https://<Redmine地址> --api-key-stdin",
+                        "仅 mTLS 站点追加: rmx mtls <user.p12> --yes（自动识别 RC2 老算法、转换并挂载）",
+                        "rmx doctor 自检 → rmx me 确认身份",
+                    ]})
+        return EXIT_OK
+
+    print(f"== Redmine Suite 首次配置（profile: {profile}）==", file=sys.stderr)
+    url = input("1/3 Redmine 地址（如 https://redmine.example.com）: ").strip()
+    if not url.startswith(("http://", "https://")):
+        raise RedmineError("BAD_URL", f"url 缺少 http(s):// 前缀: {url}", exit_code=EXIT_USAGE)
+    ca_bundle = None
+    if args.ca_bundle:
+        ca_bundle = args.ca_bundle
+    elif url.startswith("https://"):
+        v = input("1/3 自签/企业 CA 证书路径（没有直接回车）: ").strip()
+        if v:
+            ca_bundle = os.path.expanduser(v)
+    api_key = getpass.getpass("2/3 API Key（输入不回显，在 Redmine「我的账号」页右侧获取）: ").strip()
+    if not api_key:
+        raise RedmineError("NO_API_KEY", "未提供 API Key",
+                           hint="也可走管道: echo <key> | rmx config init --api-key-stdin",
+                           exit_code=EXIT_AUTH)
+    data = cfglib._load_config_file()
+    prof = data.setdefault("profiles", {}).setdefault(profile, {})
+    prof["url"] = url.rstrip("/")
+    prof["verify_tls"] = True
+    if ca_bundle:
+        prof["ca_bundle"] = ca_bundle
+    cfglib.save_config_file(data)
+    backend = save_credential(profile, url.rstrip("/"), api_key)
+
+    result: dict = {"profile": profile, "url": prof["url"], "credential_backend": backend}
+    try:
+        loaded2 = cfglib.load_profile(profile)
+        client = RedmineClient(loaded2["config"])
+        me = client.whoami()
+        result.update({"verified": True, "login": me.get("login"), "admin": bool(me.get("admin"))})
+        result["next"] = "rmx doctor 自检；日后变更配置用 rmx config update"
+    except RedmineError as e:
+        result.update({"verified": False, "verify_error": e.message})
+        if e.exit_code == EXIT_NET:
+            result["fix"] = ("证书校验失败：向管理员索取 CA 证书（完整链 PEM），"
+                             "然后运行 rmx config update --ca-bundle <路径>")
+        else:
+            result["verify_hint"] = e.hint
+    emit(args, result)
+    return EXIT_OK
+def cmd_doctor(args) -> int:
+    checks: list[dict] = []
+
+    def add(name, status, detail, hint=None):
+        checks.append({"name": name, "status": status, "detail": detail,
+                       **({"hint": hint} if hint else {})})
+
+    loaded = cfglib.load_profile(args.profile)
+    cfg, sources = loaded["config"], loaded["sources"]
+
+    # 1. config
+    problems = cfglib.validate_profile(cfg, need_key=False)
+    add("config", "pass" if not problems else "fail",
+        "；".join(problems) if problems else f"profile={cfg['profile']} url={cfg.get('url')}",
+        "运行 rmx config init" if problems else None)
+
+    # 2. backend / 解密
+    backend = backend_name()
+    if cfg.get("api_key"):
+        add("credential", "pass", f"后端={backend}，解密成功（key 末4位 ***{cfg['api_key'][-4:]}）")
+    else:
+        add("credential", "fail", f"后端={backend}，未取得 API Key", "设置 REDMINE_API_KEY 或 config init")
+
+    client = None
+    if cfg.get("url") and cfg.get("api_key"):
+        client = RedmineClient(cfg)
+
+    # 3. DNS
+    if client:
+        import urllib.parse
+        host = urllib.parse.urlsplit(client.base_url).hostname
+        try:
+            infos = socket_getaddrinfo(host)
+            add("dns", "pass", f"{host} -> {infos[0][4][0]}")
+        except Exception as e:
+            add("dns", "fail", f"{host} 解析失败: {e}", "检查网络或 hosts")
+            host = None
+
+    # 4. TLS 裸握手
+    if client and client.base_url.startswith("https://") and host:
+        tls_detail = raw_tls_check(client.base_url, client._ssl_context())
+        add("tls", tls_detail[0], tls_detail[1], tls_detail[2])
+
+    # 4b. mTLS 客户端证书
+    if cfg.get("client_cert"):
+        cc_path = Path(os.path.expanduser(str(cfg["client_cert"])))
+        if not cc_path.exists() or not os.access(cc_path, os.R_OK):
+            add("client_cert", "fail", f"客户端证书不可读: {cc_path}",
+                "检查文件路径与权限；用 rmx config update --client-cert 修正")
+        else:
+            try:
+                probe = ssl.create_default_context()
+                probe.load_cert_chain(
+                    certfile=str(cc_path),
+                    keyfile=(os.path.expanduser(str(cfg["client_key"]))
+                             if cfg.get("client_key") else None),
+                    password=(lambda: cfg.get("client_cert_password"))
+                    if cfg.get("client_cert_password") else None)
+                add("client_cert", "pass",
+                    f"客户端证书已配置并可加载: {cc_path}"
+                    + ("（含加密私钥，密码已存保险箱）" if cfg.get("client_cert_password") else "（私钥未加密）"))
+            except (ssl.SSLError, OSError) as e:
+                add("client_cert", "fail", f"客户端证书加载失败: {e}",
+                    "PEM 须含证书与 PRIVATE KEY（PKCS#8/RSA）。p12 请先用 rmx cert from-p12 转换；"
+                    "加密私钥需配置密码: config update --client-cert-pass-stdin")
+    else:
+        add("client_cert", "warn", "未配置客户端证书（单向 TLS 站点可忽略）")
+
+    # 5. auth
+    if client:
+        try:
+            me = client.whoami()
+            add("auth", "pass", f"login={me.get('login')} id={me.get('id')} admin={bool(me.get('admin'))}")
+        except RedmineError as e:
+            add("auth", "fail", e.message, e.hint)
+            me = {}
+        # 6. permission
+        try:
+            perm = client.probe_users_permission()
+            if perm == "admin":
+                add("permission", "pass", "/users.json 可访问（管理员），users/roles/groups 全量可用")
+            else:
+                add("permission", "warn",
+                    "/users.json 403（非管理员）——套件自动降级到 memberships.json，用户级统计可能不完整")
+        except RedmineError as e:
+            add("permission", "fail", f"/users.json 探测异常: {e.message}")
+        # 7. api.enabled（401 vs 403 已在 auth 区分）
+        if "auth" in [c["name"] for c in checks]:
+            auth_status = next(c for c in checks if c["name"] == "auth")
+            if auth_status["status"] == "fail" and auth_status["detail"].startswith("HTTP 406"):
+                add("api_enabled", "fail", "Redmine 未启用 REST API",
+                    "管理员在「管理→配置→API」勾选『启用 REST web service』")
+            else:
+                add("api_enabled", "pass", "REST API 响应正常")
+        # 8. version
+        ver = client.detect_version()
+        if ver:
+            add("version", "pass", f"Redmine {ver}")
+        else:
+            add("version", "warn", "无法探测版本（按 6.x 语法工作，未硬校验）")
+        # 9. clock
+        drift = clock_drift(client)
+        if drift is None:
+            add("clock", "warn", "无法获取服务器时间（Date 头）")
+        elif abs(drift) > 300:
+            add("clock", "warn", f"本机与服务器时间偏差 {drift:+d} 秒（>5 分钟）",
+                "校准系统时间，否则时间过滤/证书有效期判断可能异常")
+        else:
+            add("clock", "pass", f"时间偏差 {drift:+d} 秒")
+        # 10. proxy
+        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+        if proxy:
+            add("proxy", "warn", f"检测到 HTTPS_PROXY={proxy}。若代理重签证书，需把公司根 CA 加入 ca_bundle")
+        else:
+            add("proxy", "pass", "未检测到 HTTPS 代理")
+    # 11. verify_tls 声明（仅 https 才有意义）
+    if (cfg.get("url") or "").startswith("https://") and cfg.get("verify_tls") is False:
+        add("tls_verify", "fail", "verify_tls=false（TLS 校验关闭）",
+            "重新运行 config init 恢复校验，或配置正确的 ca_bundle")
+
+    counts = {s: sum(1 for c in checks if c["status"] == s) for s in ("pass", "warn", "fail")}
+    emit(args, {"profile": cfg["profile"], "checks": checks, "summary": counts})
+    return EXIT_OK  # 健康度通过 checks[].status 表达
+def socket_getaddrinfo(host):
+    import socket
+    return socket.getaddrinfo(host, 443)
+def raw_tls_check(base_url: str, ctx) -> tuple[str, str, str | None]:
+    try:
+        import socket as _s
+        import urllib.parse
+        parts = urllib.parse.urlsplit(base_url)
+        host, port = parts.hostname, parts.port or 443
+        with _s.create_connection((host, port), timeout=10) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                cert = tls.getpeercert()
+        not_after = cert.get("notAfter")
+        san = cert.get("subjectAltName", [])
+        san_names = [v for k, v in san if k == "DNS"][:3]
+        detail = f"证书链验证通过; notAfter={not_after}; SAN={san_names or '(无 DNS SAN，若用 IP 访问需确认 IP SAN)'}"
+        return "pass", detail, None
+    except ssl.SSLCertVerificationError as e:
+        return ("fail", f"证书校验失败: {e.verify_message or e}",
+                "常见原因：自签证书未配置 ca_bundle；证书链缺中间证书；CN/SAN 与域名不符；公司代理 MITM。见 references/ca-and-tls.md")
+    except Exception as e:
+        return "fail", f"TLS 握手失败: {e}", "检查端口/防火墙/proxy"
+def clock_drift(client: RedmineClient) -> int | None:
+    try:
+        url = client.base_url
+        req = urllib_request_head(url)
+        with urllib.request.urlopen(req, timeout=10, context=client._ssl_context()) as r:
+            date_hdr = r.headers.get("Date")
+        if not date_hdr:
+            return None
+        from email.utils import parsedate_to_datetime
+        from datetime import timezone
+        server = parsedate_to_datetime(date_hdr)
+        if server.tzinfo is None:
+            server = server.replace(tzinfo=timezone.utc)
+        return int((server - time.time.__self__ if False else 0) or (server.timestamp() - time.time()))
+    except Exception:
+        return None
+def urllib_request_head(url):
+    return urllib.request.Request(url, method="GET")

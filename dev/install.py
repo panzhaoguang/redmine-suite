@@ -84,10 +84,17 @@ def detect_skills_dir() -> Path:
 
 
 def read_version(src: Path) -> str:
-    """读 SKILL.md 的版本号：兼容顶层 version: 与 metadata.version 两种写法。"""
+    """读套件版本号：优先 _meta.json（技能规范要求 frontmatter 只留 name/description），
+    回退到 SKILL.md 的 version:/metadata.version。"""
     skill_md = src / "SKILL.md"
     if not skill_md.is_file():
         raise SystemExit(f"[redmine-suite] 错误: 源目录不像套件（缺 SKILL.md）: {src}")
+    meta = src / "_meta.json"
+    if meta.is_file():
+        try:
+            return str(json.loads(meta.read_text(encoding="utf-8")).get("version") or "unknown")
+        except (json.JSONDecodeError, OSError):
+            pass
     text = skill_md.read_text(encoding="utf-8")
     m = re.search(r'^\s*version:\s*["\']?([^"\'\s#]+)', text, re.M)
     return m.group(1) if m else "unknown"
