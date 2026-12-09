@@ -236,8 +236,13 @@ def cmd_config_rename(args) -> int:
 
 
 def cmd_profiles(args) -> int:
-    emit(args, {"profiles": cfglib.list_profiles(),
-                "current": cfglib.resolve_profile(args.profile)})
+    known = cfglib.list_profiles()
+    current = cfglib.resolve_profile(args.profile)
+    data = {"profiles": known, "current": current if current in known else None}
+    if current not in known:
+        data["hint"] = (f"当前解析到 [{current}]，但它未配置；"
+                        "命令请显式带 --profile <身份>，或设 REDMINE_PROFILE")
+    emit(args, data)
     return EXIT_OK
 def cmd_config_update(args) -> int:
     """变更已有 profile 的地址 / Key / CA 证书 / TLS 开关，回车保持不变。"""

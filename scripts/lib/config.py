@@ -151,8 +151,16 @@ _MIGRATING = False
 
 
 def ensure_layout(profile: str) -> Path:
-    """准备「企业 → 用户」两级目录，并在首次运行时迁移旧布局。"""
+    """准备「企业 → 用户」两级目录，并在首次运行时迁移旧布局。
+
+    已配过身份、但这次传进来的名字不在册（多身份时忘了 --profile、或名字打错）
+    → 只返回路径、不建目录。否则会在 sites/_unbound 或真企业目录下留一堆空身份。
+    """
     global _MIGRATING
+    known = _load_config_file().get("profiles", {})
+    env_cfg = os.environ.get("REDMINE_URL") or os.environ.get("REDMINE_API_KEY")
+    if known and profile not in known and not env_cfg:
+        return profile_dir(profile)
     d = profile_dir(profile)
     home_dir().mkdir(parents=True, exist_ok=True)
     (d / CACHE_DIR).mkdir(parents=True, exist_ok=True)
@@ -211,14 +219,29 @@ def save_config_file(data: dict) -> None:
         pass
 
 
+def _has_data(user_dir: Path) -> bool:
+    """用户目录里是否有真东西（凭据 / 审计 / 个人规则 / 缓存文件）。"""
+    for name in (SECRETS_FILE, AUDIT_FILE, "rules.personal.json"):
+        if (user_dir / name).exists():
+            return True
+    cache_dir = user_dir / CACHE_DIR
+    try:
+        return cache_dir.is_dir() and any(cache_dir.iterdir())
+    except OSError:
+        return False
+
+
 def list_profiles() -> list[str]:
     data = _load_config_file()
     profiles = list(data.get("profiles", {}).keys())
-    # sites/*/users/<login>/ 下已有目录（凭据或缓存）的身份也算已存在
+    # sites/*/users/<login>/ 下**有实物**（凭据/审计/缓存）的身份才算已存在；
+    # 空目录只是某次不带 url 运行时的占位，不能当身份列出来。
     try:
         for site in sorted(sites_root().iterdir()):
+            if site.name.startswith("_"):        # _unbound 等占位企业目录不算
+                continue
             for d in sorted((site / USERS_DIR).iterdir()):
-                if d.is_dir() and d.name not in profiles:
+                if d.is_dir() and d.name not in profiles and _has_data(d):
                     profiles.append(d.name)
     except OSError:
         pass
@@ -237,12 +260,21 @@ def load_profile(name: str | None = None) -> dict:
     from . import secrets as sec
 
     profile = resolve_profile(name)
-    ensure_layout(profile)
-    cfg_file = _load_config_file().get("profiles", {}).get(profile, {})
+    all_profiles = _load_config_file().get("profiles", {})
+    env_only = bool(os.environ.get("REDMINE_URL") or os.environ.get("REDMINE_API_KEY"))
+    if profile not in all_profiles and all_profiles and not env_only:
+        # 配了身份但名字对不上：不建目录、不静默造一个空身份。
+        # 提示统一由 make_client 放进错误 JSON 的 hint，避免污染 stderr。
+        merged_note = True
+    else:
+        merged_note = False
+        ensure_layout(profile)
+    cfg_file = all_profiles.get(profile, {})
     sources: dict[str, str] = {}
 
     merged = {
         "profile": profile,
+        "unconfigured": merged_note,
         "url": None,
         "api_key": None,
         "ca_bundle": None,

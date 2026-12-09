@@ -487,6 +487,28 @@ class TestConfigAndAuth(unittest.TestCase):
         self.assertNotIn("plain-key", p.stdout)
         self.assertIn("***", p.stdout)
 
+    def test_phantom_profile_not_listed_and_not_created(self):
+        """不带 --profile 跑命令，不能凭空造出一个空身份，也不能把空目录算成在册身份。"""
+        home = tempfile.mkdtemp(prefix="rmx-phantom-")
+        for prof, key in (("panzhaoguang", "k1-phantom"), ("ai", "k2-phantom")):
+            p = run_rmx(["config", "init", "--profile", prof, "--url", BASE,
+                         "--api-key-stdin"], env_extra={"REDMINE_SUITE_HOME": home}, stdin=key + "\n")
+            self.assertEqual(p.returncode, 0, p.stderr)
+        # 两个身份时，不带 --profile 应报「未配置」而不是静默用 default
+        p = run_rmx(["me", "--json"], env_extra={"REDMINE_SUITE_HOME": home})
+        self.assertNotEqual(p.returncode, 0)
+        err = parse_err(p)
+        self.assertEqual(err["error"]["code"], "CONFIG_INCOMPLETE")
+        self.assertIn("panzhaoguang", err["error"]["hint"])   # 提示里要列出可选身份
+        # 没有生成 default 的身份目录，占位企业目录也要清干净
+        self.assertFalse((Path(home) / "sites" / "_unbound").exists())
+        for site in (Path(home) / "sites").iterdir():
+            self.assertFalse((site / "users" / "default").exists(),
+                             f"不应创建空身份目录: {site}")
+        out = parse_out(run_rmx(["config", "profiles", "--json"],
+                                env_extra={"REDMINE_SUITE_HOME": home}))
+        self.assertEqual(sorted(out["data"]["profiles"]), ["ai", "panzhaoguang"])
+
     def test_display_name_roundtrip(self):
         home = tempfile.mkdtemp(prefix="rmx-disp-")
         run_rmx(["config", "init", "--url", BASE, "--api-key-stdin"],

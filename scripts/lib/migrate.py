@@ -144,7 +144,14 @@ def adopt_unbound(profile: str) -> None:
                 _merge_into(src, site / name)
                 shutil.rmtree(src, ignore_errors=True)
         try:
-            if not any(unbound_site.rglob("*")):
+            # 占位目录里可能只剩空文件夹，先自底向上清空再判断
+            for d in sorted((x for x in unbound_site.rglob("*") if x.is_dir()),
+                            key=lambda x: len(x.parts), reverse=True):
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+            if not any(x.is_file() for x in unbound_site.rglob("*")):
                 shutil.rmtree(unbound_site, ignore_errors=True)
         except OSError:
             pass

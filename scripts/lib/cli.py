@@ -54,9 +54,13 @@ def make_client(args) -> tuple[RedmineClient, dict]:
     cfg = loaded["config"]
     problems = cfglib.validate_profile(cfg, need_key=True)
     if problems:
+        hint = "首次使用运行: rmx setup（交互式引导）；或 rmx config init / 设置 REDMINE_URL / REDMINE_API_KEY"
+        if cfg.get("unconfigured"):
+            known = list(cfglib._load_config_file().get("profiles", {}).keys())
+            hint = (f"身份 [{cfg.get('profile')}] 未配置；现有身份：" + "、".join(known)
+                    + "。显式带 --profile <身份> 再跑，或 config init 新建")
         raise RedmineError("CONFIG_INCOMPLETE", "；".join(problems),
-                           hint="首次使用运行: rmx setup（交互式引导）；或 rmx config init / 设置 REDMINE_URL / REDMINE_API_KEY",
-                           exit_code=EXIT_AUTH)
+                           hint=hint, exit_code=EXIT_AUTH)
     client = RedmineClient(cfg)
     wflib.set_profile(cfg.get("profile"))   # 工作流观测按身份分文件
     timeout = getattr(args, "timeout", None)

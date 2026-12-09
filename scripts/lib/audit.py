@@ -29,6 +29,8 @@ def log(cmd: str, method: str, path: str, params: dict | None = None,
     try:
         prof = profile or config.resolve_profile()
         root = config.ensure_layout(prof)
+        if not root.is_dir():
+            return      # 身份未配置（多身份漏了 --profile）：不留空目录、不吵
         entry = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "profile": prof,
