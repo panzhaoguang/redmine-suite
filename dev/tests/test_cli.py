@@ -277,6 +277,24 @@ class TestInstanceRules(unittest.TestCase):
         self.assertIn("unknown_status", kinds)
         self.assertIn("unknown_field", kinds)
 
+    def test_audit_log_rotation(self):
+        """审计日志超 5MB 自动切成 .1，不丢新记录。"""
+        home = tempfile.mkdtemp(prefix="rmx-audit-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["meta", "statuses", "--json"], env_extra=env)
+        log_path = Path(home) / "audit.log"
+        self.assertTrue(log_path.is_file(), "应先写入一份日志")
+        # 灌到刚好超过阈值
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("x" * (5 * 1024 * 1024) + "\n")
+        run_rmx(["meta", "trackers", "--json"], env_extra=env)
+        backup = Path(home) / "audit.log.1"
+        self.assertTrue(backup.is_file(), "超限后应轮转出 .1")
+        self.assertGreater(backup.stat().st_size, 5 * 1024 * 1024)
+        self.assertLess(log_path.stat().st_size, 4096, "轮转后新文件应重新开始")
+        self.assertIn("trackers", log_path.read_text(encoding="utf-8"))
+        self.assertEqual(oct(backup.stat().st_mode)[-3:], "600")
+
     def test_agent_cache_days_configurable(self):
         """Agent 侧阈值可配：config update --agent-cache-days / --clear 恢复默认。"""
         from lib import resolve as resolvelib

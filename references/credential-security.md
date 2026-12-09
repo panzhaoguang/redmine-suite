@@ -11,11 +11,13 @@
 | 覆盖 | 环境变量 `REDMINE_SUITE_HOME` | 重定向到任意目录 |
 
 ```
-config.json     非敏感：profiles{url, ca_bundle, verify_tls, default_project}
+config.json     非敏感：profiles{url, ca_bundle, verify_tls, default_project, server_tz, agent_cache_days}
 secrets.dat     密文（base64），{"profiles": {"<profile>": {"alg": "...", "blob": "..."}}}
-certs/          CA 证书副本
-cache/          元数据缓存
-audit.log       审计（0600）
+certs/          客户端证书 / CA 证书副本
+cache/          元数据缓存（cache-<host>-<kind>.json，wf-<host>.json）
+rules.json      企业必填规则
+rules.personal.json  个人规则层
+audit.log       审计（0600），超 5MB 自动轮转为 audit.log.1（只留一代，要留久就拷走）
 ```
 
 ## 三层优先级（高 → 低）
