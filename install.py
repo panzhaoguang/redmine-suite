@@ -58,16 +58,26 @@ def check_python() -> tuple[str, str]:
 
 
 def detect_skills_dir() -> Path:
-    """按优先级探测 skills 目录：环境变量 > ~/.codebuddy > ~/.workbuddy。"""
-    env = os.environ.get("CODEBUDDY_SKILLS_DIR")
-    if env:
-        return Path(env).expanduser()
+    """按优先级探测 skills 目录：环境变量 > 各宿主约定目录。
+
+    通用变量优先（REDMINE_SKILLS_DIR / CODEBUDDY_SKILLS_DIR），
+    再依次探测 ~/.claude、~/.codebuddy、~/.workbuddy、~/.config/agent/skills；
+    都不存在时创建 ~/.claude/skills（最通用的 Agent 约定）。
+    """
+    for var in ("REDMINE_SKILLS_DIR", "CODEBUDDY_SKILLS_DIR"):
+        env = os.environ.get(var)
+        if env:
+            return Path(env).expanduser()
     home = Path.home()
-    candidates = [home / ".codebuddy" / "skills", home / ".workbuddy" / "skills"]
+    candidates = [
+        home / ".claude" / "skills",
+        home / ".codebuddy" / "skills",
+        home / ".workbuddy" / "skills",
+        home / ".config" / "agent" / "skills",
+    ]
     for c in candidates:
         if c.is_dir():
             return c
-    # 都不存在时，按平台默认创建 .codebuddy
     return candidates[0]
 
 

@@ -101,7 +101,7 @@ class RedmineClient:
         for i in range(attempts):
             try:
                 req = urllib.request.Request(url, data=data, headers=headers, method=method)
-                with urllib.request.urlopen(req, timeout=DEFAULT_TIMEOUT,
+                with urllib.request.urlopen(req, timeout=getattr(self, "timeout", DEFAULT_TIMEOUT),
                                             context=self._ssl_context()) as resp:
                     payload = resp.read()
                     if resp.status == 204 or not payload:

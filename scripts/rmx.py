@@ -2,11 +2,15 @@
 # -*- coding: utf-8 -*-
 """rmx — Redmine 套件统一 CLI 入口。
 
-用法: python3 rmx.py <command> ... [--json|--md] [--profile NAME] [--dry-run] [--yes]
+用法: scripts/rmx <command> ... [--md|--json] [--compact] [--profile NAME] [--dry-run] [--yes]
 
 输出契约:
   成功 {"ok": true, "data": ..., "meta": {...}}
   失败 {"ok": false, "error": {"code","message","status","hint","errors"}}（stderr）
+
+代码章节索引（便于改）:
+  helpers → config/cert/mtls/setup/doctor/start → prefs → me/project → issue → time
+  → report/digest/member → meta/raw → emit/parser/main
 """
 from __future__ import annotations
 
@@ -67,6 +71,9 @@ def make_client(args) -> tuple[RedmineClient, dict]:
                            hint="首次使用运行: rmx setup（交互式引导）；或 rmx config init / 设置 REDMINE_URL / REDMINE_API_KEY",
                            exit_code=EXIT_AUTH)
     client = RedmineClient(cfg)
+    timeout = getattr(args, "timeout", None)
+    if timeout:
+        client.timeout = timeout
     switch = getattr(args, "as_user", None)
     if switch:
         client.set_switch_user(switch)
@@ -1002,6 +1009,55 @@ def cmd_doctor(args) -> int:
     return EXIT_OK  # 健康度通过 checks[].status 表达
 
 
+def cmd_start(args) -> int:
+    """一条命令完成首用自检（配置 → 连通性 → 偏好），并直接给出下一步该做什么。"""
+    loaded = cfglib.load_profile(args.profile)
+    cfg = loaded["config"]
+    problems = cfglib.validate_profile(cfg, need_key=True)
+    if problems:
+        emit(args, {
+            "configured": False,
+            "problems": problems,
+            "next": ["RMX setup",
+                     "echo <KEY> | RMX config init --url https://<地址> --api-key-stdin",
+                     "RMX doctor"],
+        })
+        return EXIT_OK
+
+    client = RedmineClient(cfg)
+    timeout = getattr(args, "timeout", None)
+    if timeout:
+        client.timeout = timeout
+    data: dict = {"configured": True, "url": cfg.get("url")}
+    nxt: list[str] = []
+    try:
+        me = client.whoami()
+        data["me"] = {"login": me.get("login"), "id": me.get("id"),
+                      "admin": bool(me.get("admin"))}
+    except RedmineError as e:
+        data["me"] = None
+        data["error"] = {"code": e.code, "message": e.message, "hint": e.hint}
+        nxt.append("先修连通性：RMX doctor（证书/代理/mTLS 见 references/ca-and-tls.md）")
+
+    prefs = load_prefs()
+    data["prefs"] = {
+        "default_project": prefs.get("default_project"),
+        "aliases": list((prefs.get("aliases") or {}).keys()),
+        "shortcuts": list((prefs.get("shortcuts") or {}).keys()),
+        "cached_projects": len(prefs.get("projects") or {}),
+    }
+    if not prefs.get("projects"):
+        nxt.append("RMX prefs refresh            # 缓存项目列表，之后可 --project 别名")
+    if prefs.get("default_project") is None:
+        nxt.append("RMX prefs set --default-project <id>")
+    if data.get("me"):
+        nxt.append("RMX issue list --assigned me --md   # 看我的待办")
+        nxt.append("RMX issue list --project 1 --md --compact --fields id,subject,status")
+    data["next"] = nxt
+    emit(args, data)
+    return EXIT_OK
+
+
 def socket_getaddrinfo(host):
     import socket
     return socket.getaddrinfo(host, 443)
@@ -1197,6 +1253,22 @@ ISSUE_LIST_FILTERS = ("tracker_id", "priority_id", "status_id", "assigned_to_id"
                        "parent_id", "project_id", "subproject_id", "author_id")
 
 
+def _issue_summary(issue: dict) -> dict:
+    """issue list 的 JSON 默认投影：只回决策需要的字段（--full 取原始对象）。"""
+    return {
+        "id": issue.get("id"),
+        "project": output.pick(issue, "project", "name"),
+        "tracker": output.pick(issue, "tracker", "name"),
+        "status": output.pick(issue, "status", "name"),
+        "priority": output.pick(issue, "priority", "name"),
+        "assigned_to": output.pick(issue, "assigned_to", "name"),
+        "subject": issue.get("subject"),
+        "due_date": issue.get("due_date"),
+        "done_ratio": issue.get("done_ratio"),
+        "updated_on": issue.get("updated_on"),
+    }
+
+
 def cmd_issue_list(args) -> int:
     client, cfg = make_client(args)
     params: dict = {}
@@ -1217,6 +1289,8 @@ def cmd_issue_list(args) -> int:
         params["updated_on"] = f">={args.updated_since}"  # urlencode 处理特殊字符
     if args.due_before:
         params["due_date"] = f"<={args.due_before}"
+    if getattr(args, "fixed_version", None):
+        params["fixed_version_id"] = args.fixed_version
     for cf in args.cf or []:
         k, _, v = cf.partition("=")
         params[f"cf_{k}"] = v
@@ -1236,6 +1310,8 @@ def cmd_issue_list(args) -> int:
         meta = {"total": (data or {}).get("total_count"), "returned": len(issues),
                 "endpoint": "/issues.json"}
     audit_call(args, client, "GET", "/issues.json", params, t0=t0)
+    if not args.md and not getattr(args, "fields", None) and not getattr(args, "full", False):
+        issues = [_issue_summary(i) for i in issues]   # 列表默认只回摘要字段，省 token
     emit(args, issues, meta_with_warnings(meta, []),
          md=output.md_table(
              ["#", "状态", "跟踪", "进度", "指派", "主题", "到期"],
@@ -1245,11 +1321,17 @@ def cmd_issue_list(args) -> int:
 
 def cmd_issue_show(args) -> int:
     client, cfg = make_client(args)
-    params = {"include": args.include} if args.include else None
+    include = args.include
+    if getattr(args, "brief", False) and not include:
+        include = "journals"      # --brief 需要评论才能给摘要
+    params = {"include": include} if include else None
     t0 = time.time()
     data = client.get(f"/issues/{args.id}.json", params)
     audit_call(args, client, "GET", f"/issues/{args.id}.json", params, t0=t0)
-    emit(args, (data or {}).get("issue", data))
+    issue = (data or {}).get("issue", data)
+    if getattr(args, "brief", False):
+        issue = output.brief_issue(issue)
+    emit(args, issue)
     return EXIT_OK
 
 
@@ -2382,7 +2464,17 @@ def cmd_raw(args) -> int:
 # ================================================================ emit helper
 
 def emit(args, data, meta=None, md=None):
-    output.emit_ok(data, meta, md=md)
+    """统一输出：按全局开关做字段投影/描述截断/紧凑 JSON（md 模式原样输出）。"""
+    if md is None:
+        fields = getattr(args, "fields", None)
+        if fields:
+            data = output.restrict_fields(
+                data, [f.strip() for f in fields.split(",") if f.strip()])
+        limit = None if getattr(args, "full", False) else getattr(args, "max_desc", 500)
+        data = output.truncate_descriptions(data, limit)
+    output.emit_ok(data, meta, md=md,
+                   compact=getattr(args, "compact", False),
+                   quiet=getattr(args, "quiet", False))
 
 
 # ================================================================ main
@@ -2392,8 +2484,9 @@ def _common_options(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     return p
 
 
-GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--confirm-batch", "--json")
-GLOBAL_VALUE = ("--profile", "--as")
+GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--confirm-batch", "--json",
+               "--compact", "--quiet", "--full", "--brief")
+GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout")
 
 
 def _extract_globals(argv: list) -> tuple[dict, list]:
@@ -2485,6 +2578,7 @@ def build_parser() -> argparse.ArgumentParser:
     psu.add_argument("--non-interactive", action="store_true", help="非交互模式，输出引导步骤")
     psu.set_defaults(func=cmd_setup)
     sub.add_parser("doctor").set_defaults(func=cmd_doctor)
+    sub.add_parser("start", help="首用自检：配置+连通+偏好，并给出下一步").set_defaults(func=cmd_start)
     sub.add_parser("me").set_defaults(func=cmd_me)
 
     # prefs（个人偏好，不属于 skill 内容，存 ~/.redmine-suite/prefs.json）
@@ -2569,6 +2663,8 @@ def build_parser() -> argparse.ArgumentParser:
     p1.add_argument("--parent")
     p1.add_argument("--updated-since", help="YYYY-MM-DD 或 ISO 时间戳")
     p1.add_argument("--due-before")
+    p1.add_argument("--fixed-version", dest="fixed_version",
+                    help="按版本收敛：fixed_version_id（数字）或 me/none")
     p1.add_argument("--cf", action="append", help="自定义字段过滤: <字段id>=<值>")
     p1.add_argument("--sort")
     p1.add_argument("--include", help="列表仅支持 attachments,relations")
@@ -2738,9 +2834,19 @@ def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(rest)
     args.md = bool(g.get("--md"))
+    args.json = bool(g.get("--json"))    # 兼容旧用法：默认就是 JSON，--json 仅强制覆盖 --md
+    if args.json:
+        args.md = False
     args.dry_run = bool(g.get("--dry-run"))
     args.yes = bool(g.get("--yes"))
     args.confirm_batch = bool(g.get("--confirm-batch"))
+    args.compact = bool(g.get("--compact"))
+    args.quiet = bool(g.get("--quiet"))
+    args.full = bool(g.get("--full"))
+    args.brief = bool(g.get("--brief"))
+    args.fields = g.get("--fields")
+    args.max_desc = int(g["--max-desc"]) if g.get("--max-desc") else 500
+    args.timeout = int(g["--timeout"]) if g.get("--timeout") else None
     args.profile = g.get("--profile")
     args.as_user = g.get("--as")
     if not getattr(args, "cmd", None):

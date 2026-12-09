@@ -164,19 +164,51 @@ class TestEndToEnd(unittest.TestCase):
         self.assertGreater(out["meta"]["returned"], 100)  # 确实翻页了
 
     def test_issue_list_default_open_only(self):
-        p = run_rmx(["issue", "list", "--json"], env_extra=self.ENV)
+        p = run_rmx(["issue", "list", "--json", "--full"], env_extra=self.ENV)
         out = parse_out(p)
         self.assertLessEqual(len(out["data"]), 25)  # 默认 limit 25
         for i in out["data"]:
             self.assertNotIn(i["status"]["id"], (5, 6))  # mock: id%5==4 -> Closed
 
     def test_issue_list_me(self):
-        p = run_rmx(["issue", "list", "--assigned", "me", "--json"], env_extra=self.ENV)
+        p = run_rmx(["issue", "list", "--assigned", "me", "--json", "--full"],
+                    env_extra=self.ENV)
         out = parse_out(p)
         # mock: me -> user id 10（current user）
         self.assertGreater(out["meta"]["total"], 0)
         for i in out["data"]:
             self.assertEqual(i["assigned_to"]["id"], 10)
+
+    def test_issue_list_default_is_summary(self):
+        """默认 JSON 只回摘要字段（省 token），不返回 description/journals。"""
+        p = run_rmx(["issue", "list", "--json"], env_extra=self.ENV)
+        out = parse_out(p)
+        self.assertGreater(len(out["data"]), 0)
+        i = out["data"][0]
+        self.assertIn("subject", i)
+        self.assertNotIn("description", i)
+        self.assertIsInstance(i["status"], str)
+
+    def test_issue_list_fields_projection(self):
+        p = run_rmx(["issue", "list", "--fields", "id,subject", "--compact"],
+                    env_extra=self.ENV)
+        out = parse_out(p)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(set(out["data"][0].keys()), {"id", "subject"})
+        self.assertNotIn("\n  ", p.stdout.strip())
+
+    def test_issue_show_brief_truncates(self):
+        p = run_rmx(["issue", "show", "100", "--brief"], env_extra=self.ENV)
+        out = parse_out(p)
+        d = out["data"]
+        self.assertEqual(d["id"], 100)
+        self.assertLessEqual(len(d["journals_last"]), 3)
+        self.assertLessEqual(len(d["description"]), 400)
+
+    def test_issue_show_max_desc(self):
+        p = run_rmx(["issue", "show", "100", "--max-desc", "2"], env_extra=self.ENV)
+        out = parse_out(p)
+        self.assertIn("已截断", out["data"]["description"])
 
     def test_issue_list_date_filter_urlencoded(self):
         p = run_rmx(["issue", "list", "--updated-since", "2026-11-01", "--json"],
