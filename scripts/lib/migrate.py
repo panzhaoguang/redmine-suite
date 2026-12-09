@@ -104,6 +104,54 @@ def _rename_away(root: Path, files: list[str], dirs: list[str]) -> None:
             pass
 
 
+# ------------------------------------------------------------ 先离线、后配网址：把 _unbound 搬回企业目录
+
+def adopt_unbound(profile: str) -> None:
+    """没配 url 时数据会先落在 sites/_unbound/；网址补上后必须搬进真企业目录。
+
+    否则会出现「规则/凭据凭空消失」——文件还在，只是路径换了。
+    """
+    root = config.home_dir()
+    unbound_site = root / config.SITES_DIR / "_unbound"
+    unbound = unbound_site / config.USERS_DIR / profile
+    if not unbound.is_dir():
+        return
+    target = config.profile_dir(profile)
+    if target == unbound:
+        return
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for item in list(unbound.iterdir()):
+            dest = target / item.name
+            if item.is_dir():
+                if dest.is_dir():
+                    _merge_into(item, dest)
+                    shutil.rmtree(item, ignore_errors=True)
+                else:
+                    shutil.move(str(item), str(dest))
+            elif not dest.exists():
+                shutil.move(str(item), str(dest))
+        shutil.rmtree(unbound, ignore_errors=True)
+        # 企业级的东西（rules.json / cache / certs）也一起搬走
+        site = target.parent.parent
+        site.mkdir(parents=True, exist_ok=True)
+        if (unbound_site / "rules.json").is_file() and not (site / "rules.json").exists():
+            shutil.move(str(unbound_site / "rules.json"), str(site / "rules.json"))
+        for name in (config.CACHE_DIR, config.CERTS_DIR):
+            src = unbound_site / name
+            if src.is_dir():
+                (site / name).mkdir(parents=True, exist_ok=True)
+                _merge_into(src, site / name)
+                shutil.rmtree(src, ignore_errors=True)
+        try:
+            if not any(unbound_site.rglob("*")):
+                shutil.rmtree(unbound_site, ignore_errors=True)
+        except OSError:
+            pass
+    except OSError as e:
+        print(f"警告: 从 _unbound 搬迁 {profile} 失败: {e}", file=sys.stderr)
+
+
 # ------------------------------------------------------------ 第二步：users/ → sites/*/users/
 
 def _users_to_sites() -> list[str]:

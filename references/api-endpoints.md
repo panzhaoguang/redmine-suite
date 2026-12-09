@@ -1,5 +1,11 @@
 # Redmine 6.x REST API 速查（2026-11 依据 redmine.org 官方 wiki 核实）
 
+## 目录
+
+- 认证
+- 枚举、自定义字段、已存查询、工作流
+- 6.x 相对 5.x 的变更
+
 ## 认证
 
 - Header：`X-Redmine-API-Key: <40位hex>`（套件固定用此方式，key 永不进 URL）

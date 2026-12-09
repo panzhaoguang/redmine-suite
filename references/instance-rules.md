@@ -125,16 +125,17 @@ RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
 
 ## 数据存在哪、多久算旧
 
-所有「这台服务器长什么样」的数据都存在**同一个目录**，纯 JSON，Agent 可以直接 Read：
+「这台服务器长什么样」的数据按企业/用户分开存，纯 JSON，Agent 可以直接 Read：
 
 ```
-~/.redmine-suite/cache/cache-<host>-<kind>.json
-  kind = project / query / group / user / status / tracker / priority
-         activity / custom_field / role
-         members-<项目id> / proj-<项目id>（这两类按项目分文件）
-~/.redmine-suite/cache/wf-<host>.json        工作流（观测式，见下节）
-~/.redmine-suite/rules.json                  企业必填规则
-~/.redmine-suite/rules.personal.json         个人规则
+~/.redmine-suite/sites/<企业>/rules.json                     企业必填规则
+~/.redmine-suite/sites/<企业>/cache/cache-<host>-<kind>.json  实例枚举
+  kind = status / tracker / priority / activity / custom_field
+~/.redmine-suite/sites/<企业>/users/<login>/cache/            账号相关
+  kind = project / query / group / user / role
+         members-<项目id> / proj-<项目id>（按项目分文件）
+  wf-<host>.json                                             工作流（观测式，见下节）
+~/.redmine-suite/sites/<企业>/users/<login>/rules.personal.json  个人规则
 ```
 
 **两个阈值，对所有类型一致，不是两套数据：**

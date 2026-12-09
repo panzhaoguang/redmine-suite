@@ -38,10 +38,18 @@ def _read_kind(client, kind: str):
     return raw.get("items"), raw.get("ts") or 0
 
 def _glob_kind(kind: str, host: str | None = None):
-    """不传 client 时（无网/早期体检）按文件名找最近的一份。"""
+    """不传 client 时（无网/早期体检）按文件名找最近的一份。
+
+    枚举类存在企业目录、账号类存在用户目录，两个都要看，否则离线体检会
+    误报「自定义字段缓存缺失」。
+    """
     r = _resolve()
-    base = r.cache_dir()
-    files = sorted(base.glob(f"cache-*-{kind}.json")) if base.is_dir() else []
+    from lib import config as cfglib
+    prof = cfglib.resolve_profile()
+    files: list[Path] = []
+    for base in (r.cache_dir(), cfglib.profile_site(prof) / cfglib.CACHE_DIR):
+        if base.is_dir():
+            files.extend(sorted(base.glob(f"cache-*-{kind}.json")))
     if host:
         slug = host.replace("/", "_").replace(":", "_")
         files = [f for f in files if f.name.startswith(f"cache-{slug}-")]

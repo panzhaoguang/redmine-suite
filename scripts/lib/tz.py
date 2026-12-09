@@ -59,15 +59,16 @@ def client_info() -> dict:
         "today": now.date().isoformat(),
     }
 
-def _state_path() -> Path:
+def _state_path(profile: str | None = None) -> Path:
     """服务器时区属于企业（同一台 Redmine 只有一个月时区），放企业目录。"""
     from lib import config as cfglib
-    d = cfglib.profile_site(cfglib.resolve_profile()) / cfglib.CACHE_DIR
+    prof = cfglib.resolve_profile(profile)
+    d = cfglib.profile_site(prof) / cfglib.CACHE_DIR
     d.mkdir(parents=True, exist_ok=True)
     return d / TZ_CACHE
 
-def _read_state() -> dict:
-    p = _state_path()
+def _read_state(profile: str | None = None) -> dict:
+    p = _state_path(profile)
     if not p.is_file():
         return {}
     try:
@@ -76,29 +77,30 @@ def _read_state() -> dict:
     except (json.JSONDecodeError, OSError):
         return {}
 
-def _write_state(data: dict) -> None:
+def _write_state(data: dict, profile: str | None = None) -> None:
     from lib import config as cfglib
     cfglib.ensure_dirs()
-    p = _state_path()
+    p = _state_path(profile)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(p)
 
-def record_observed(server_date: str, source: str = "time-log") -> None:
+def record_observed(server_date: str, source: str = "time-log",
+                    profile: str | None = None) -> None:
     """记录一次实测：服务端回填的 spent_on 就是「服务器今天」。"""
     if not server_date:
         return
-    state = _read_state()
+    state = _read_state(profile)
     state["observed"] = {"server_date": server_date, "ts": int(time.time()), "source": source}
     state["client"] = client_info()
-    _write_state(state)
+    _write_state(state, profile)
 
 def server_offset(cfg: dict) -> tuple[int | None, str]:
     """服务器 UTC 偏移（分钟）与来源：config / observed / none。"""
     configured = parse_offset(cfg.get("server_tz"))
     if configured is not None:
         return configured, "config"
-    state = _read_state().get("observed") or {}
+    state = _read_state(cfg.get("profile")).get("observed") or {}
     if state and int(time.time()) - int(state.get("ts", 0)) < TTL:
         # 由「观测到的服务器日期」反推偏移量级：仅当可能跨日时用作提示，不作精确偏移
         return None, "observed"
@@ -109,7 +111,7 @@ def server_today(cfg: dict) -> tuple[date, str]:
     configured = parse_offset(cfg.get("server_tz"))
     if configured is not None:
         return (datetime.now(timezone.utc) + timedelta(minutes=configured)).date(), "config"
-    state = _read_state().get("observed") or {}
+    state = _read_state(cfg.get("profile")).get("observed") or {}
     if state and int(time.time()) - int(state.get("ts", 0)) < TTL:
         try:
             seen = date.fromisoformat(state["server_date"])

@@ -215,7 +215,8 @@ def cmd_time_log(args) -> int:
     created = (data or {}).get("time_entry", {})
     # 未显式指定日期时，服务端回填的 spent_on 就是「服务器今天」，记下来供查重与体检使用
     if not te.get("spent_on") and created.get("spent_on"):
-        tzlib.record_observed(created["spent_on"], source="time-log")
+        tzlib.record_observed(created["spent_on"], source="time-log",
+                              profile=getattr(args, "profile", None))
     emit(args, {"id": created.get("id"), "hours": created.get("hours"),
                 "spent_on": created.get("spent_on")},
          {"warnings": (default_warn + day_warnings) or None})

@@ -74,6 +74,7 @@ def path(profile: str | None = None) -> Path:
     """
     from lib import config as cfglib
     prof = cfglib.resolve_profile(profile)
+    cfglib.ensure_layout(prof)      # 顺带把「先离线、后配网址」留下的 _unbound 搬进来
     site_rules = cfglib.profile_site(prof) / RULES_FILE
     if site_rules.exists():
         return site_rules
@@ -86,6 +87,7 @@ def personal_path(profile: str | None = None) -> Path:
     """个人规则按身份分文件：不同用户的默认活动/单日上限不该互相影响。"""
     from lib import config as cfglib
     prof = cfglib.resolve_profile(profile)
+    cfglib.ensure_layout(prof)
     return cfglib.profile_file(prof, PERSONAL_FILE)
 
 def _read(p: Path, kind: str) -> dict | None:

@@ -210,13 +210,30 @@ def load_credential(profile: str) -> dict | None:
 
 
 def remove_credential(profile: str) -> bool:
+    """删掉该身份在所有已知目录里的凭据条目。
+
+    不能只看「当前解析出的路径」：先删 config.json 再删凭据时，url 已消失，
+    路径会算到 sites/_unbound/，真凭据就留在了磁盘上。
+    """
     backend = backend_name()
-    data = _read_vault(profile)
-    profiles = data.get("profiles", {})
-    existed = profile in profiles
-    if existed:
-        del profiles[profile]
-        _write_vault(data, profile)
+    existed = False
+    for d in config.candidate_dirs(profile) or [config.profile_dir(profile)]:
+        vault = d / config.SECRETS_FILE
+        if not vault.exists():
+            continue
+        try:
+            data = json.loads(vault.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        profiles = data.get("profiles", {})
+        if profile in profiles:
+            del profiles[profile]
+            try:
+                vault.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                os.chmod(vault, 0o600)
+            except OSError:
+                pass
+            existed = True
     if backend == "keychain":
         _keychain_delete(profile)
     return existed

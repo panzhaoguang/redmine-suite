@@ -126,6 +126,25 @@ def profile_file(profile: str, name: str) -> Path:
     return per
 
 
+def candidate_dirs(profile: str) -> list[Path]:
+    """该身份实际存在的目录（含未迁移的旧位置与 _unbound），删除/搬迁时用。"""
+    out: list[Path] = []
+    per = profile_dir(profile)
+    if per.is_dir():
+        out.append(per)
+    try:
+        for site in sorted(sites_root().iterdir()):
+            d = site / USERS_DIR / profile
+            if d.is_dir() and d not in out:
+                out.append(d)
+    except OSError:
+        pass
+    legacy = home_dir() / USERS_DIR / profile
+    if legacy.is_dir() and legacy not in out:
+        out.append(legacy)
+    return out
+
+
 _MIGRATING = False
 
 
@@ -143,7 +162,8 @@ def ensure_layout(profile: str) -> Path:
     try:
         from . import migrate
         _MIGRATING = True
-        migrate.maybe_migrate(profile)      # 2.17/2.18 → 2.19（企业 → 用户）
+        migrate.maybe_migrate(profile)
+        migrate.adopt_unbound(profile)      # 先离线建过规则/凭据的，配好网址后搬进企业目录
     except Exception as e:      # 迁移失败不挡主流程，但必须让人知道
         print(f"警告: 数据目录迁移未完成: {e}", file=sys.stderr)
     finally:

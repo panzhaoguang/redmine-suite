@@ -1585,5 +1585,53 @@ class TestMultiIdentity(unittest.TestCase):
             os.environ.pop("REDMINE_URL", None)
 
 
+class TestLayoutEdgeCases(unittest.TestCase):
+    """删身份、先离线后配网址：两条路径型漏洞。"""
+
+    def test_config_rm_also_removes_vault_entry(self):
+        """先删 config 再删凭据会算错目录 → 凭据留在磁盘上。这条锁住顺序。"""
+        home = tempfile.mkdtemp(prefix="rmx-rm-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["config", "init", "--url", BASE, "--profile", "bob",
+                 "--api-key-stdin", "--json"], env_extra=env, stdin="k" * 20 + "\n")
+        vault = udir(home, "secrets.dat", profile="bob")
+        self.assertIn("bob", json.loads(vault.read_text(encoding="utf-8"))["profiles"])
+        p = run_rmx(["config", "rm", "--profile", "bob", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(parse_out(p)["data"]["credential_removed"])
+        self.assertNotIn("bob", json.loads(vault.read_text(encoding="utf-8"))["profiles"])
+
+    def test_offline_profile_reads_site_cache(self):
+        """离线体检（不传 client）也要能看到企业目录里的枚举缓存。"""
+        home = tempfile.mkdtemp(prefix="rmx-offline-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["meta", "statuses", "--refresh", "--json"], env_extra=env)
+        old = os.environ.get("REDMINE_SUITE_HOME")
+        os.environ["REDMINE_SUITE_HOME"] = home
+        os.environ["REDMINE_URL"] = BASE
+        try:
+            from lib import profile as profilelib
+            st = profilelib.status(None)
+        finally:
+            os.environ.pop("REDMINE_URL", None)
+            if old is None:
+                os.environ.pop("REDMINE_SUITE_HOME", None)
+            else:
+                os.environ["REDMINE_SUITE_HOME"] = old
+        self.assertGreaterEqual(st["counts"].get("status") or 0, 1)
+
+    def test_offline_data_adopted_when_url_appears(self):
+        """先 rules init --offline（没有网址）再配网址：数据必须搬进企业目录。"""
+        home = tempfile.mkdtemp(prefix="rmx-unbound-")
+        offline = {"REDMINE_SUITE_HOME": home, "REDMINE_URL": "", "REDMINE_API_KEY": ""}
+        run_rmx(["rules", "init", "--offline", "--json"], env_extra=offline)
+        unbound = Path(home) / "sites" / "_unbound" / "users" / "default"
+        self.assertTrue((unbound / "rules.personal.json").is_file())
+        # 配上网址后再跑一次，数据应搬过去
+        run_rmx(["rules", "path", "--json"], env_extra={**online(), "REDMINE_SUITE_HOME": home})
+        self.assertFalse(unbound.exists(), "_unbound 应被清理")
+        self.assertTrue(udir(home, "rules.personal.json").is_file())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
