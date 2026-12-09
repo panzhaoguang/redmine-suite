@@ -135,7 +135,9 @@ def profile_site(profile: str) -> Path:
     if url:
         return site_dir(url)
     try:
-        for d in sites_root().iterdir():
+        for d in sorted(sites_root().iterdir()):
+            if d.name.startswith("_"):          # _unbound 是占位，不参与「找企业」
+                continue
             if (d / USERS_DIR / profile).is_dir():
                 return d
     except OSError:
