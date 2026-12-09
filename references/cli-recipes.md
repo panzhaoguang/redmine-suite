@@ -298,9 +298,10 @@ RMX config update --display-name 潘昭光            # 给身份加中文名（
 RMX config update --site-name 太原安泰智能科技       # 企业中文名，写进 config.json 的 sites.<企业>
 RMX config update --site-note "内部 Redmine"        # 企业备注，可与 --site-name 并用
 RMX config rename panzhaoguang --from default     # 改身份名：配置键、目录、凭据条目一起搬
-RMX config default panzhaoguang                   # 设默认身份（写 config.json，之后不用带 --profile）
+RMX config default panzhaoguang                   # 设【全局】默认身份（写 config.json；会影响所有调用方，用户明确要求时才改）
 RMX config default                                # 看默认身份与当前解析结果
-REDMINE_PROFILE=ai RMX me                          # 只切这一次 shell；优先级高于落盘默认
+REDMINE_PROFILE=ai RMX me                          # 会话内切人：只影响这次/这段 shell，agent 默认用这个
+export REDMINE_PROFILE=ai                           # 同一 shell 后续命令都按 ai
 echo <KEY> | RMX config update --api-key-stdin   # 只换 Key
 RMX config show --show-source                   # 证据来源；Key 只显末 4 位
 RMX config test                                 # 连通 + 认证

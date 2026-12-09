@@ -212,8 +212,12 @@ def cmd_config_default(args) -> int:
     cfglib.save_config_file(data)
     audit.log("config default", "LOCAL", f"default_profile={name}", {},
               ok=True, profile=name)
-    emit(args, {"default_profile": name, "resolved": cfglib.resolve_profile(None)},
-         {"default_profile": name})
+    emit(args, {"default_profile": name, "resolved": cfglib.resolve_profile(None),
+                "note": "这是全局默认，会影响所有调用方；会话内临时切人请用 "
+                        "REDMINE_PROFILE=<身份> 而不是改这里"},
+         {"default_profile": name,
+          "scope": "global",
+          "hint": "会话内切人用 REDMINE_PROFILE=<身份>"})
     return EXIT_OK
 
 
