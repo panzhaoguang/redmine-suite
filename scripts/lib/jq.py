@@ -114,6 +114,11 @@ def parse(expr: str):
     if len(parts) > 1:
         return ("pipe", [parse(p) for p in parts])
 
+    # 逗号：同一输入产生多个输出（a, b）——优先级高于管道，低于 //
+    seq = _split_top(e, ",")
+    if len(seq) > 1:
+        return ("seq", [parse(x) for x in seq])
+
     alts = _split_top(e, "//")
     if len(alts) > 1:
         return ("alt", [parse(a) for a in alts])
@@ -228,6 +233,12 @@ def run(expr: str, data):
 
 def evaluate(ast, value, expr: str) -> list:
     kind = ast[0]
+
+    if kind == "seq":
+        out = []
+        for sub in ast[1]:
+            out.extend(evaluate(sub, value, expr))
+        return out
 
     if kind == "alt":
         for sub in ast[1]:
