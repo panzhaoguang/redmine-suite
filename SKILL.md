@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.12.0"
+  version: "2.13.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -25,6 +25,9 @@ metadata:
 | 用户想要 | 直接执行 |
 |---|---|
 | 看项目 | `RMX project list --md` · `RMX project show 1 --md` |
+| 项目配置一览 | `RMX project info 160 --md`（基础/跟踪器/模块/分类/成员/版本，缓存 1h）· `--section members` 只取一段 |
+| 项目书签 | `RMX project bookmark add 160` · `RMX project bookmark list` · `RMX project list --bookmarked` |
+| 批量改状态 | `RMX issue transition --ids 10772,10773 --to 已解决 --note 完成 --yes`（逐条回报） |
 | 改项目 / 成员 / 版本 | `RMX project update 1 --name 新名 --yes` · `RMX project members 1 --md` · `RMX project versions 1 --md` |
 | 查问题 | `RMX issue list --project 1 --status open --md` · `RMX issue show 123 --md` |
 | 改问题 / 改状态 | `RMX issue update 123 --assignee 张三 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
@@ -80,6 +83,8 @@ metadata:
 - 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
 - 部门维度：Redmine 没有「部门」字段，部门通常是**群组**。`time list --group <名称|id>` 会取群组成员逐个查同一时间窗再合并去重，`meta` 给 `members/hours_total/group_id`；必须带 `--from/--to` 或 `--spent-on`，否则报 `RANGE_REQUIRED`
 - **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/cache/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
+- **项目配置包**：`project info` 一次抓齐基础信息/跟踪器/模块/分类/成员/版本存 `cache-<host>-proj-<id>.json`（1h），`project members`、`project versions` 都读它，不再各自发请求
+- **书签是本地维护的**：Redmine 自带书签存在用户偏好里、没有 API，CLI 在 `~/.redmine-suite/bookmarks.json` 单独记一份，两者不同步
 - **缓存寿命统一 1 小时**（项目 / 查询 / 群组 / 用户 / 成员 / 枚举同一阈值）：1h 内命中直接省一次请求，超时下次调用自动重取，不需要手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效
 - 定时/批量场景用 `RMX cache sync --if-stale`：只刷过期的，没变化就一次请求都不发
 - 过期或怀疑不新时 `RMX cache sync`（可 `--only project,user`）一次性刷新；日常业务命令（`issue list`、`time list` 等）会自动维护缓存，`project update` 成功会清项目缓存

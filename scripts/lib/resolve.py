@@ -34,7 +34,7 @@ SCHEMA = 2
 # 超过 1h 下次调用自动重取（不必手动 refresh）。文件仍留在磁盘，但按同一阈值判断新鲜度。
 TTLS = {"tracker": 3600, "status": 3600, "priority": 3600, "activity": 3600,
         "project": 3600, "query": 3600, "group": 3600, "user": 3600,
-        "members": 3600}
+        "members": 3600, "proj": 3600}
 AGENT_TTL = 3600
 
 # agent 可以直接 Read 的缓存清单：kind -> 说明
@@ -44,6 +44,7 @@ CACHE_KINDS = {
     "group": "群组/部门（id/name）",
     "user": "用户（id/name/login）",
     "members": "项目成员（id/name/login/角色，按项目分文件）",
+    "proj": "项目配置包（基础信息/跟踪器/模块/分类/成员/版本，按项目分文件）",
     "status": "状态枚举",
     "tracker": "跟踪器枚举",
     "priority": "优先级枚举",
@@ -233,6 +234,36 @@ def members_items(client, project_id, refresh: bool = False) -> list:
     return _cached(client, f"members-{project_id}", fetch, refresh)
 
 
+def project_bundle(client, project_id, refresh: bool = False) -> dict:
+    """单个项目的「不常变」配置包：基础信息 + 跟踪器 + 模块 + 分类 + 成员 + 版本。
+
+    一次抓齐存本地 1h：项目设置类数据几乎不动，反复查 members/versions 没必要重复请求。
+    """
+    def fetch():
+        data = client.get(f"/projects/{project_id}.json",
+                          {"include": "trackers,issue_categories,enabled_modules"}) or {}
+        p = data.get("project", {}) or {}
+        versions, _meta = client.get_all(f"/projects/{project_id}/versions.json",
+                                         {"status": "*"})
+        return [{
+            "id": p.get("id"), "identifier": p.get("identifier"), "name": p.get("name"),
+            "status": p.get("status"), "is_public": p.get("is_public"),
+            "parent": p.get("parent"),
+            "description": (p.get("description") or "")[:500],
+            "created_on": p.get("created_on"), "updated_on": p.get("updated_on"),
+            "trackers": [{"id": t.get("id"), "name": t.get("name")}
+                         for t in (p.get("trackers") or [])],
+            "modules": p.get("enabled_modules") or [],
+            "categories": [{"id": c.get("id"), "name": c.get("name")}
+                           for c in (p.get("issue_categories") or [])],
+            "members": members_items(client, project_id),
+            "versions": [{"id": v.get("id"), "name": v.get("name"),
+                          "status": v.get("status"), "due_date": v.get("due_date")}
+                         for v in versions],
+        }]
+    return _cached(client, f"proj-{project_id}", fetch, refresh)[0]
+
+
 def user_items(client, refresh: bool = False) -> list:
     """用户名单缓存（需管理员；普通账号会 403，sync 会如实报错）。"""
     def fetch():
@@ -398,6 +429,21 @@ def cache_entries(client) -> list:
         out.append(item)
     # 项目成员缓存按项目分文件，动态发现
     slug = (getattr(client, "base_url", "") or "").replace("/", "_").replace(":", "_")
+    for path in sorted(cache_dir(client).glob(f"cache-{slug}-proj-*.json")):
+        pid = path.stem.rsplit("-", 1)[-1]
+        item = {"kind": f"proj-{pid}", "desc": f"项目 {pid} 配置包",
+                "path": str(path), "exists": True, "count": None, "age_s": None,
+                "ttl_s": _ttl("proj"), "agent_ttl_s": AGENT_TTL,
+                "stale": None, "agent_stale": None}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            item["count"] = len(raw.get("items") or [])
+            item["age_s"] = int(now - raw.get("ts", 0))
+            item["stale"] = item["age_s"] > _ttl("proj")
+            item["agent_stale"] = item["age_s"] > AGENT_TTL
+        except (OSError, ValueError):
+            item["stale"] = True
+        out.append(item)
     for path in sorted(cache_dir(client).glob(f"cache-{slug}-members-*.json")):
         pid = path.stem.rsplit("-", 1)[-1]
         item = {"kind": f"members-{pid}", "desc": f"项目 {pid} 成员",
@@ -439,6 +485,8 @@ def sync_cache(client, only=None, if_stale: bool = False) -> list:
                 items = group_items(client, refresh=True)
             elif kind == "user":
                 items = user_items(client, refresh=True)
+            elif kind.startswith("proj-"):
+                items = [project_bundle(client, int(kind.split("-", 1)[1]), refresh=True)]
             elif kind.startswith("members-"):
                 items = members_items(client, int(kind.split("-", 1)[1]), refresh=True)
             else:

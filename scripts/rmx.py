@@ -904,6 +904,53 @@ def cmd_me(args) -> int:
     return EXIT_OK
 
 
+def _bookmarks_path() -> Path:
+    d = Path(os.environ.get("REDMINE_SUITE_HOME") or (Path.home() / ".redmine-suite"))
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "bookmarks.json"
+
+
+def _load_bookmarks() -> dict:
+    try:
+        return json.loads(_bookmarks_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_bookmarks(data: dict) -> None:
+    _bookmarks_path().write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
+
+
+def bookmarked_ids(client) -> list:
+    return [int(x) for x in _load_bookmarks().get(getattr(client, "base_url", ""), [])]
+
+
+def cmd_project_bookmark(args) -> int:
+    """本地书签（Redmine 自己的书签存在用户偏好里，没有 API，这里单独维护一份）。"""
+    client, cfg = make_client(args)
+    key = getattr(client, "base_url", "")
+    store = _load_bookmarks()
+    ids = [int(x) for x in store.get(key, [])]
+    if args.bookmark_cmd == "list":
+        names = {p.get("id"): p.get("name") for p in resolvelib.project_items(client)}
+        rows = [{"id": i, "name": names.get(i)} for i in ids]
+        emit(args, rows, {"total": len(rows), "source": "local"})
+        return EXIT_OK
+    pid = resolvelib.resolve_project(client, args.project)
+    if args.bookmark_cmd == "add":
+        if pid not in ids:
+            ids.append(pid)
+        action = "added"
+    else:
+        ids = [i for i in ids if i != pid]
+        action = "removed"
+    store[key] = ids
+    _save_bookmarks(store)
+    emit(args, {"action": action, "id": pid, "bookmarks": ids})
+    return EXIT_OK
+
+
 PROJECT_LIST_FIELDS = ["id", "identifier", "name", "status", "parent", "updated_on"]
 
 
@@ -925,6 +972,10 @@ def cmd_project_list(args) -> int:
         projects = data.get("projects", [])
         meta = {"total": data.get("total_count"), "returned": len(projects)}
     audit_call(args, client, "GET", "/projects.json", params, t0=t0)
+    if getattr(args, "bookmarked", False):
+        keep = set(bookmarked_ids(client))
+        projects = [p for p in projects if p.get("id") in keep]
+        meta = dict(meta, bookmarked_only=True, returned=len(projects))
     if not getattr(args, "full", False):
         projects = output.restrict_fields(projects, PROJECT_LIST_FIELDS)
         meta = dict(meta, summary_projection=True, fields=PROJECT_LIST_FIELDS)
@@ -947,6 +998,27 @@ def cmd_project_show(args) -> int:
     data = client.get(f"/projects/{pid}.json", params)
     audit_call(args, client, "GET", f"/projects/{pid}.json", params, t0=t0)
     emit(args, (data or {}).get("project", data))
+    return EXIT_OK
+
+
+def cmd_project_info(args) -> int:
+    """项目配置包（基础信息/跟踪器/模块/分类/成员/版本），缓存 1h，--refresh 强制重取。"""
+    client, cfg = make_client(args)
+    pid = resolvelib.resolve_project(client, args.id)
+    bundle = resolvelib.project_bundle(client, pid)
+    if getattr(args, "section", None):
+        sec = args.section
+        if sec not in ("trackers", "modules", "categories", "members", "versions", "basic"):
+            raise RedmineError("BAD_SECTION", f"没有这一段: {sec}",
+                               hint="可选: basic/trackers/modules/categories/members/versions",
+                               exit_code=EXIT_USAGE)
+        payload = ({"id": bundle["id"], "identifier": bundle["identifier"],
+                    "name": bundle["name"], "status": bundle["status"],
+                    "parent": bundle["parent"], "updated_on": bundle["updated_on"]}
+                   if sec == "basic" else bundle[sec])
+        emit(args, payload)
+        return EXIT_OK
+    emit(args, bundle)
     return EXIT_OK
 
 
@@ -994,7 +1066,7 @@ def cmd_project_members(args) -> int:
     args.id = resolvelib.resolve_project(client, args.id)
     warnings = []
     t0 = time.time()
-    cached = resolvelib.members_items(client, args.id)
+    cached = resolvelib.project_bundle(client, args.id)["members"]
     audit_call(args, client, "GET", f"/projects/{args.id}/memberships.json", t0=t0)
     out_rows = []
     for m in cached:
@@ -1328,8 +1400,10 @@ def cmd_issue_update(args) -> int:
 
 
 def cmd_issue_transition(args) -> int:
-    """语义化状态流转：先校验 allowed_statuses 可达性。"""
+    """语义化状态流转：先校验 allowed_statuses 可达性。支持 --ids 批量。"""
     client, cfg = make_client(args)
+    if getattr(args, "ids", None):
+        return _transition_batch(client, args, [int(x) for x in str(args.ids).replace(" ", "").split(",") if x])
     t0 = time.time()
     data = client.get(f"/issues/{args.id}.json", {"include": "allowed_statuses"})
     audit_call(args, client, "GET", f"/issues/{args.id}.json", {"include": "allowed_statuses"}, t0=t0)
@@ -1368,6 +1442,62 @@ def cmd_issue_transition(args) -> int:
     client.request("PUT", path, body=payload)
     audit_call(args, client, "PUT", path, t0=t0)
     emit(args, {"id": args.id, "from": output.pick(issue, "status", "name"), "to": args.to})
+    return EXIT_OK
+
+
+def _transition_batch(client, args, ids) -> int:
+    """批量流转：逐条校验工作流后执行，单条失败不影响其他条目。"""
+    if not ids:
+        raise RedmineError("MISSING_IDS", "--ids 需要一个或多个 issue id，逗号分隔",
+                           exit_code=EXIT_USAGE)
+    plan, results = [], []
+    for iid in ids:
+        try:
+            data = client.get(f"/issues/{iid}.json", {"include": "allowed_statuses"}) or {}
+        except RedmineError as e:
+            results.append({"id": iid, "ok": False, "code": e.code, "message": e.message})
+            continue
+        issue = data.get("issue", {}) or {}
+        allowed = issue.get("allowed_statuses") or []
+        target = None
+        if str(args.to).isdigit():
+            tid = int(args.to)
+            if allowed and tid not in [x.get("id") for x in allowed]:
+                results.append({"id": iid, "ok": False, "code": "TRANSITION_NOT_ALLOWED",
+                                "message": f"可去: {[x.get('name') for x in allowed]}"})
+                continue
+            target = tid
+        else:
+            hit = [x for x in allowed if x.get("name") == args.to]
+            if not hit:
+                results.append({"id": iid, "ok": False, "code": "TRANSITION_NOT_ALLOWED",
+                                "message": f"可去: {[x.get('name') for x in allowed] or '(无权限流转)'}"})
+                continue
+            target = hit[0]["id"]
+        plan.append({"id": iid, "status_id": target,
+                     "from": output.pick(issue, "status", "name")})
+    if args.dry_run:
+        emit(args, {"dry_run": True, "planned": plan, "skipped": results})
+        return EXIT_OK
+    confirm_or_exit(args, f"批量流转 {len(plan)} 条 → {args.to}")
+    for item in plan:
+        payload = {"issue": {"status_id": item["status_id"]}}
+        if args.note:
+            payload["issue"]["notes"] = args.note
+        try:
+            client.request("PUT", f"/issues/{item['id']}.json", body=payload)
+            results.append({"id": item["id"], "ok": True, "from": item["from"],
+                            "to_status_id": item["status_id"]})
+        except RedmineError as e:
+            results.append({"id": item["id"], "ok": False, "code": e.code,
+                            "message": e.message})
+    failed = [r for r in results if r.get("ok") is False]
+    emit(args, results, {"total": len(ids), "updated": len(plan) - len(failed),
+                         "failed": len(failed)})
+    if failed:
+        raise RedmineError("BATCH_PARTIAL", f"{len(failed)} 条流转失败",
+                           hint="看 data 里的 code/message；失败的修正后可单独重试",
+                           exit_code=errmod.EXIT_INVALID)
     return EXIT_OK
 
 
@@ -2457,11 +2587,26 @@ def build_parser() -> argparse.ArgumentParser:
     p1.add_argument("--include")
     p1.add_argument("--limit", type=int, help="取前 N 条（默认 25）")
     p1.add_argument("--all", action="store_true", help="翻页拉全量（项目多时体积大）")
+    p1.add_argument("--bookmarked", action="store_true", help="只看本地书签项目")
     p1.set_defaults(func=cmd_project_list)
     p2 = psub.add_parser("show")
     p2.add_argument("id", help="项目 id 或 identifier")
     p2.add_argument("--include")
     p2.set_defaults(func=cmd_project_show)
+    pinfo = psub.add_parser("info", help="项目配置包：基础/跟踪器/模块/分类/成员/版本（缓存 1h）")
+    pinfo.add_argument("id", help="项目 id / identifier / 名称")
+    pinfo.add_argument("--section", help="只取一段：basic/trackers/modules/categories/members/versions")
+    pinfo.set_defaults(func=cmd_project_info)
+    pbk = psub.add_parser("bookmark", help="本地书签：list / add / rm（Redmine 自带书签无 API）")
+    pbsub = pbk.add_subparsers(dest="bookmark_cmd")
+    b1 = pbsub.add_parser("list")
+    b1.set_defaults(func=cmd_project_bookmark)
+    b2 = pbsub.add_parser("add")
+    b2.add_argument("project")
+    b2.set_defaults(func=cmd_project_bookmark)
+    b3 = pbsub.add_parser("rm")
+    b3.add_argument("project")
+    b3.set_defaults(func=cmd_project_bookmark)
     ppu = psub.add_parser("update", help="修改项目基本信息（PUT /projects/:id.json，需管理权限）")
     ppu.add_argument("id", help="项目 id")
     ppu.add_argument("--name")
@@ -2514,8 +2659,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_issue_fields(p4, create=False)
     p4.add_argument("--clear-assignee", action="store_true")
     p4.set_defaults(func=cmd_issue_update)
-    p5 = psub.add_parser("transition", help="改状态（自动校验工作流 allowed_statuses）")
-    p5.add_argument("id", type=int)
+    p5 = psub.add_parser("transition", help="改状态（自动校验工作流 allowed_statuses；--ids 批量）")
+    p5.add_argument("id", type=int, nargs="?")
+    p5.add_argument("--ids", help="批量：逗号分隔的 issue id，如 10772,10773")
     p5.add_argument("--to", required=True, help="目标状态 id 或名称")
     p5.add_argument("--note")
     p5.set_defaults(func=cmd_issue_transition)
@@ -2788,7 +2934,7 @@ def main(argv=None) -> int:
     args.rmx_cmd = args.cmd
     # 子命令名细化（config init 等）
     for attr in ("config_cmd", "project_cmd", "issue_cmd", "time_cmd",
-                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd", "query_cmd", "cache_cmd"):
+                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd", "query_cmd", "cache_cmd", "bookmark_cmd"):
         if getattr(args, attr, None):
             args.rmx_cmd = f"{args.cmd} {getattr(args, attr)}"
     try:

@@ -254,6 +254,16 @@ class TestProject(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertEqual(parse_err(p)["error"]["code"], "BAD_BATCH")
 
+    def test_batch_transition_dry_run(self):
+        out = parse_out(run_rmx(["issue", "transition", "--ids", "1,2",
+                                 "--to", "已解决", "--dry-run", "--json"], env_extra=online()))
+        self.assertTrue(out["data"]["planned"] or out["data"]["skipped"])
+
+    def test_batch_transition_writes(self):
+        out = parse_out(run_rmx(["issue", "transition", "--ids", "1,2",
+                                 "--to", "已解决", "--yes", "--json"], env_extra=online()))
+        self.assertIn("updated", out["meta"])
+
     def test_log_dedupe_skips_existing(self):
         out = parse_out(run_rmx(["time", "log", "--issue", "1", "--hours", "8",
                                  "--spent-on", "2026-11-10", "--activity", "9",
@@ -542,6 +552,40 @@ def mock_state():
     import urllib.request
     with urllib.request.urlopen(f"{BASE}/_state", timeout=10) as r:
         return json.loads(r.read().decode())
+
+
+class TestProjectBundle(unittest.TestCase):
+    """项目配置包 + 本地书签。"""
+
+    def test_info_bundle(self):
+        out = parse_out(run_rmx(["project", "info", "1", "--json"], env_extra=online()))
+        d = out["data"]
+        self.assertEqual(d["id"], 1)
+        for key in ("trackers", "modules", "categories", "members", "versions"):
+            self.assertIn(key, d)
+        self.assertTrue(d["members"])
+
+    def test_info_section(self):
+        out = parse_out(run_rmx(["project", "info", "1", "--section", "members", "--json"],
+                                env_extra=online()))
+        self.assertIsInstance(out["data"], list)
+
+    def test_versions_from_bundle(self):
+        out = parse_out(run_rmx(["project", "versions", "1", "--json"], env_extra=online()))
+        self.assertTrue(out["data"])
+        self.assertIn("name", out["data"][0])
+
+    def test_bookmark_add_list_filter(self):
+        home = tempfile.mkdtemp(prefix="rmx-bm-")
+        env = dict(online(), REDMINE_SUITE_HOME=home)
+        run_rmx(["project", "bookmark", "add", "1", "--json"], env_extra=env)
+        out = parse_out(run_rmx(["project", "bookmark", "list", "--json"], env_extra=env))
+        self.assertEqual([r["id"] for r in out["data"]], [1])
+        lst = parse_out(run_rmx(["project", "list", "--bookmarked", "--json"], env_extra=env))
+        self.assertEqual([p["id"] for p in lst["data"]], [1])
+        run_rmx(["project", "bookmark", "rm", "1", "--json"], env_extra=env)
+        out2 = parse_out(run_rmx(["project", "bookmark", "list", "--json"], env_extra=env))
+        self.assertEqual(out2["data"], [])
 
 
 class TestResolve(unittest.TestCase):

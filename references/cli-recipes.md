@@ -33,6 +33,29 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
+## 项目配置包与书签
+
+```bash
+RMX project info 160 --md          # 基础信息 + 跟踪器 + 模块 + 分类 + 成员 + 版本（缓存 1h）
+RMX project info 160 --section members --jq 'length'
+RMX project bookmark add 160       # 本地书签
+RMX project list --bookmarked      # 只看书签项目
+RMX project bookmark list / rm 160
+```
+
+- `proj-<id>` 缓存文件含六类数据，`project members`、`project versions` 共用它，避免重复请求
+- 书签存在 `~/.redmine-suite/bookmarks.json`（按服务器分组）：Redmine 自带书签存用户偏好、无 REST API，所以 CLI 自建一份
+
+## 批量改状态
+
+```bash
+RMX issue transition --ids 10772,10773 --to 已解决 --note 完成 --dry-run
+RMX issue transition --ids 10772,10773 --to 已解决 --note 完成 --yes
+```
+
+- 逐条先取 `allowed_statuses` 校验工作流，不可达的记 `TRANSITION_NOT_ALLOWED` 并跳过
+- 结果按 id 逐条回报，`meta` 给 `updated/failed`；有失败退出码 6、`BATCH_PARTIAL`，成功的保留
+
 ## 批量报工（一次写完一天）
 
 ```bash
