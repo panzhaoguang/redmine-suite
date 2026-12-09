@@ -33,6 +33,22 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
+## 已存查询（自定义 filter）
+
+Redmine 里保存的查询可以直接当过滤器用，不用自己拼条件：
+
+```bash
+RMX query list --md                       # 列出可见的已存查询（id/名称/公开/项目）
+RMX query list --project 160 --md         # 附带该项目可见的查询
+RMX issue list --query 65 --md            # 按 id
+RMX issue list --query 'A1-我被指派的问题' --md   # 按名称（唯一子串即可）
+RMX issue list --query 65 --all --jq '[.[].id]'   # 全量拿 id，再按需取详情
+```
+
+- 已存查询自带筛选条件：`--status/--assigned/--tracker/--priority/--cf/--updated-since/--due-before` 会被忽略，并在 `meta.warnings` 提示
+- 未显式传 `--project` 时，默认项目不会叠加到已存查询上（避免范围被悄悄缩小）
+- 返回 `meta.query_id` 便于核对用的是哪条查询
+
 ## 过滤与格式（--jq / -o）
 
 ```bash

@@ -489,6 +489,38 @@ class TestTime(unittest.TestCase):
         self.assertEqual(out["data"]["hours"], 1.5)
 
 
+class TestSavedQueries(unittest.TestCase):
+    """已存查询：列出来 + 按 id/名称调用。"""
+
+    def test_query_list(self):
+        out = parse_out(run_rmx(["query", "list", "--json"], env_extra=online()))
+        self.assertEqual(len(out["data"]), 3)
+        self.assertIn("name", out["data"][0])
+
+    def test_issue_list_by_query_name(self):
+        out = parse_out(run_rmx(["issue", "list", "--query", "A1-我被指派的问题",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["meta"]["query_id"], 1)
+        self.assertTrue(out["data"])
+
+    def test_issue_list_by_query_id(self):
+        out = parse_out(run_rmx(["issue", "list", "--query", "1", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["meta"]["query_id"], 1)
+
+    def test_query_unknown_lists_options(self):
+        p = run_rmx(["issue", "list", "--query", "不存在"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        err = parse_err(p)["error"]
+        self.assertEqual(err["code"], "UNKNOWN_NAME")
+        self.assertIn("A1-我被指派的问题", err["hint"])
+
+    def test_query_ignores_conflicting_filters(self):
+        out = parse_out(run_rmx(["issue", "list", "--query", "1", "--status", "closed",
+                                 "--json"], env_extra=online()))
+        self.assertTrue(any("--status" in w for w in out["meta"]["warnings"]))
+
+
 class TestMeta(unittest.TestCase):
     def test_all_meta_endpoints(self):
         for name in ("statuses", "trackers", "priorities", "activities"):

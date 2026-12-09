@@ -1075,15 +1075,22 @@ def _issue_summary(issue: dict) -> dict:
 
 def cmd_issue_list(args) -> int:
     client, cfg = make_client(args)
+    project_explicit = bool(args.project)
     if not args.project:
         args.project = default_project_of(cfg)
     if args.project:
         args.project = resolvelib.resolve_project(client, args.project)
     normalize_args(args, client, args.project)
     params: dict = {}
+    warnings_list: list = []
     if args.project:
         params["project_id"] = args.project
-    params["status_id"] = args.status or "open"
+    query_id = None
+    if getattr(args, "query", None) is not None:
+        query_id = resolvelib.resolve_query(client, args.query, args.project)
+        params["query_id"] = query_id
+    else:
+        params["status_id"] = args.status or "open"
     if args.assigned:
         params["assigned_to_id"] = args.assigned
     if args.tracker:
@@ -1103,6 +1110,26 @@ def cmd_issue_list(args) -> int:
     for cf in args.cf or []:
         k, _, v = cf.partition("=")
         params[f"cf_{k}"] = v
+    if query_id is not None:
+        if not project_explicit:
+            # 默认项目只对「自己拼条件」生效，不能偷偷缩小已存查询的范围
+            params.pop("project_id", None)
+        ignored = [k for k in ("status_id", "assigned_to_id", "tracker_id", "priority_id",
+                               "parent_id", "updated_on", "due_date", "fixed_version_id")
+                   if k in params]
+        ignored += [k for k in params if str(k).startswith("cf_")]
+        for k in ignored:
+            params.pop(k, None)
+        flags = {"--status": args.status, "--assigned": args.assigned,
+                 "--tracker": args.tracker, "--priority": args.priority,
+                 "--parent": args.parent, "--updated-since": args.updated_since,
+                 "--due-before": args.due_before, "--cf": args.cf,
+                 "--fixed-version": getattr(args, "fixed_version", None)}
+        passed = [k for k, v in flags.items() if v]
+        if ignored or passed:
+            warnings_list.append(
+                f"已存查询 #{query_id} 自带筛选条件，以下参数被忽略: "
+                f"{', '.join(passed or ignored)}")
     if args.sort:
         params["sort"] = args.sort
     if args.include:
@@ -1121,7 +1148,8 @@ def cmd_issue_list(args) -> int:
     audit_call(args, client, "GET", "/issues.json", params, t0=t0)
     if not args.md and not getattr(args, "full", False):
         issues = [_issue_summary(i) for i in issues]   # 列表默认只回摘要字段，省 token
-    emit(args, issues, meta_with_warnings(meta, []),
+    meta = dict(meta, query_id=query_id) if query_id is not None else meta
+    emit(args, issues, meta_with_warnings(meta, warnings_list),
          md=output.md_table(
              ["#", "状态", "跟踪", "进度", "指派", "主题", "到期"],
              [output.fmt_issue_row(i) for i in issues], "问题列表") if args.md else None)
@@ -1960,6 +1988,27 @@ def cmd_wiki_delete(args) -> int:
     emit(args, {"deleted": args.title})
 
 
+# ================================================================ query（已存查询）
+
+def cmd_query_list(args) -> int:
+    client, cfg = make_client(args)
+    pid = None
+    if args.project:
+        pid = resolvelib.resolve_project(client, args.project)
+    t0 = time.time()
+    items = resolvelib.list_queries(client, pid)
+    audit_call(args, client, "GET", "/queries.json", t0=t0)
+    rows = [{"id": q.get("id"), "name": q.get("name"),
+             "is_public": q.get("is_public"), "project_id": q.get("project_id")}
+            for q in items]
+    emit(args, rows, {"total": len(rows)},
+         md=output.md_table(["ID", "名称", "公开", "项目"],
+                            [[r["id"], r["name"], "是" if r["is_public"] else "否",
+                              r["project_id"] or "全局"] for r in rows],
+                            "已存查询") if args.md else None)
+    return EXIT_OK
+
+
 # ================================================================ meta
 
 def cmd_meta(args) -> int:
@@ -2253,6 +2302,7 @@ def build_parser() -> argparse.ArgumentParser:
     p1.add_argument("--fixed-version", dest="fixed_version",
                     help="fixed_version_id（数字）或 me/none")
     p1.add_argument("--cf", action="append", help="自定义字段过滤: <字段id>=<值>")
+    p1.add_argument("--query", help="用已存查询（id 或名称，如 A0-我进行中的问题）；自带条件，冲突参数会被忽略")
     p1.add_argument("--sort")
     p1.add_argument("--include", help="列表仅支持 attachments,relations")
     p1.add_argument("--no-subproject", action="store_true", help="排除子项目（subproject_id=!*）")
@@ -2399,6 +2449,13 @@ def build_parser() -> argparse.ArgumentParser:
     w4.add_argument("title")
     w4.set_defaults(func=cmd_wiki_delete)
 
+    # ---------------- query：已存自定义 filter ----------------
+    pq = sub.add_parser("query", help="已存查询（自定义 filter）：列出后可用 issue list --query 调用")
+    pqsub = pq.add_subparsers(dest="query_cmd")
+    q1 = pqsub.add_parser("list")
+    q1.add_argument("--project", help="包含该项目可见的查询：id / identifier / 名称")
+    q1.set_defaults(func=cmd_query_list)
+
     # ---------------- meta：枚举（建单/流转/报工要用到 id） ----------------
     p = sub.add_parser("meta", help="状态/跟踪器/优先级/活动 枚举")
     psub = p.add_subparsers(dest="meta_cmd")
@@ -2511,7 +2568,7 @@ def main(argv=None) -> int:
     args.rmx_cmd = args.cmd
     # 子命令名细化（config init 等）
     for attr in ("config_cmd", "project_cmd", "issue_cmd", "time_cmd",
-                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd"):
+                 "meta_cmd", "cert_cmd", "attachment_cmd", "wiki_cmd", "query_cmd"):
         if getattr(args, attr, None):
             args.rmx_cmd = f"{args.cmd} {getattr(args, attr)}"
     try:

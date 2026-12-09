@@ -207,3 +207,24 @@ def resolve_version(client, project_id, value):
     data = client.get(f"/projects/{project_id}/versions.json", {"status": "*"}) or {}
     versions = data.get("versions", []) or []
     return _pick("版本", s, versions)
+
+
+def list_queries(client, project_id=None) -> list:
+    """已存查询（自定义 filter）。项目级查询只有带 project_id 才返回。"""
+    params = {"project_id": project_id} if project_id else None
+    data = client.get("/queries.json", params) or {}
+    return data.get("queries", []) or []
+
+
+def resolve_query(client, value, project_id=None):
+    """把已存查询的名称换成 id；数字原样返回。"""
+    if value in (None, ""):
+        return None
+    s = str(value).strip()
+    if s.isdigit():
+        return int(s)
+    items = list_queries(client, project_id)
+    if project_id:
+        seen = {i.get("id") for i in items}
+        items += [q for q in list_queries(client) if q.get("id") not in seen]
+    return _pick("查询", s, items)

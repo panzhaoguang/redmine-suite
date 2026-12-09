@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.6.0"
+  version: "2.7.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -30,6 +30,7 @@ metadata:
 | 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
 | 报工防重复 | `RMX time log --issue 123 --hours 2 --activity 开发 --comment 开发 --dedupe --yes`（同人同日同工时已存在则跳过并回报 existing） |
 | 查 / 记 / 改耗时 | `RMX time list --issue 123 --from 2026-12-01 --to 2026-12-09 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
+| 用我保存的过滤条件 | `RMX query list --md` · `RMX issue list --query 'A1-我被指派的问题' --md` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
 | 只要几个字段 | `RMX issue list --limit 20 --jq '.[].id'` · `RMX me -q .login` |
@@ -50,6 +51,8 @@ metadata:
 - `project list` 默认只给 `id/identifier/name/status/parent/updated_on` 且 25 条；要原始对象加 `--full`，要全量加 `--all`。
 - `issue show / list` 默认摘要（`status/tracker/priority/assigned_to` 是名称字符串，描述截断 500 字），要原始结构或全文加 `--full`。
 - 一律先窄后宽：先 `--limit`/时间窗/jq 取字段，不够再放开；拿不准就问用户要范围，不要默认全量。
+
+**已存查询优先**：Redmine 里保存的自定义查询（“我进行中的问题”这类）是用户自己的筛选口径，比临时拼参数更可信。用户说“我关注的那些”“按我设的视图”时，先 `RMX query list` 找 id/名称，再 `issue list --query <id|名称>`；已存查询自带的条件下，冲突的 `--status/--assigned` 等会被忽略并在 `meta.warnings` 说明。数字 id 原样可用，名称支持精确/忽略大小写/唯一子串。
 
 **默认项目**：`RMX config update --default-project <id|identifier|名称>` 后，`issue create/list`、`time list` 不传 `--project` 时自动用它。
 

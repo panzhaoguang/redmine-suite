@@ -95,6 +95,12 @@ MEMBERSHIPS = [
      "roles": [{"id": 4, "name": "Developer", "inherited": True}]},
 ]
 
+QUERIES = [
+    {"id": 1, "name": "A1-我被指派的问题", "is_public": True, "project_id": None},
+    {"id": 2, "name": "A2-我报告的问题", "is_public": True, "project_id": None},
+    {"id": 3, "name": "T2-下周到期问题", "is_public": True, "project_id": None},
+]
+
 PROJECTS = [
     {"id": 1, "identifier": "vpp-dr", "name": "VPP DR 平台", "is_public": False,
      "created_on": "2026-01-01T00:00:00Z", "status": 1,
@@ -191,6 +197,8 @@ class Handler(BaseHTTPRequestHandler):
             batch = PROJECTS[offset:offset + limit]
             self._send(200, {"projects": batch, "total_count": len(PROJECTS),
                              "offset": offset, "limit": limit})
+        elif path == "/queries.json":
+            self._send(200, {"queries": QUERIES, "total_count": len(QUERIES)})
         elif path == "/issues.json":
             all_items = [make_issue(i) for i in range(1, TOTAL_ISSUES + 1)]
             # 模拟 status_id 过滤语义：默认只返回 open（mock 简化：全返回但 total 按过滤）
@@ -199,6 +207,9 @@ class Handler(BaseHTTPRequestHandler):
                 all_items = [x for x in all_items if x["status"]["id"] in (1, 2, 3)]
             elif status_filter == "closed":
                 all_items = [x for x in all_items if x["status"]["is_closed"]]
+            if q.get("query_id") == "1":
+                all_items = [x for x in all_items
+                             if x["assigned_to"] and x["assigned_to"]["id"] == 10]
             # assigned_to_id 过滤
             if q.get("assigned_to_id"):
                 if q["assigned_to_id"] == "me":
