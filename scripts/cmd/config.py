@@ -835,6 +835,4 @@ def clock_drift(client: RedmineClient) -> int | None:
             except Exception:
                 continue
     return None
-def urllib_request_head(url):
-    """HEAD 优先（不传输正文），被网关拒绝时退回 GET；都带上 API Key 头。"""
-    return urllib.request.Request(url, method="HEAD")
+

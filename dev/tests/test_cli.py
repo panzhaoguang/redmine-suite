@@ -9,6 +9,8 @@ issue(list,show,create,update,transition) / time(list,log) / meta / raw
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -276,6 +278,25 @@ class TestInstanceRules(unittest.TestCase):
         kinds = {i["kind"] for i in out["rule_issues"]}
         self.assertIn("unknown_status", kinds)
         self.assertIn("unknown_field", kinds)
+
+    def test_as_switch_user_warns_for_non_admin(self):
+        """非管理员用 --as 会被服务端忽略，必须明确告警而不是假装成功。"""
+        import argparse
+        from lib.cli import warn_switch_user
+
+        class FakeClient:
+            def whoami(self):
+                return {"admin": False}
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            warn_switch_user(FakeClient(), argparse.Namespace(as_user="zhangsan"))
+        self.assertIn("仅管理员", buf.getvalue())
+        # 不带 --as 时保持安静
+        buf2 = io.StringIO()
+        with contextlib.redirect_stderr(buf2):
+            warn_switch_user(FakeClient(), argparse.Namespace(as_user=None))
+        self.assertEqual(buf2.getvalue(), "")
 
     def test_audit_log_rotation(self):
         """审计日志超 5MB 自动切成 .1，不丢新记录。"""

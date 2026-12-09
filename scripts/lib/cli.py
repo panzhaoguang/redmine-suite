@@ -65,6 +65,10 @@ def make_client(args) -> tuple[RedmineClient, dict]:
     switch = getattr(args, "as_user", None)
     if switch:
         client.set_switch_user(switch)
+        try:
+            warn_switch_user(client, args)
+        except RedmineError:
+            pass        # 探测失败不该挡住主命令，服务端仍会按普通账号处理
     return client, cfg
 def warn_switch_user(client: RedmineClient, args) -> None:
     """--as 只对管理员生效（普通账号被静默忽略），必须明确告知，不能假装成功。"""

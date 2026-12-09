@@ -163,11 +163,3 @@ def read(client=None, host: str | None = None) -> dict:
                               "age_days": round((time.time() - ts) / 86400.0, 1) if ts else None,
                               "items": rows}
     return out
-
-
-def ensure(client, force: bool = False) -> dict:
-    """缓存缺项或超过 Agent 阈值时补一次，否则直接用。"""
-    st = status(client)
-    if force or st["missing"] or st["stale"]:
-        return refresh(client)
-    return st

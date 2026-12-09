@@ -2,7 +2,7 @@
 
 `RMX` = redmine-suite 目录下的 `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。单条查/改见 SKILL.md 速查表，此处只列参数细节与组合用法。
 
-本文档由 AI 生成并随 2.13.x 维护，需人工复核。
+本文档由 AI 生成并随 2.16.x 维护，需人工复核。
 
 ## 目录
 
@@ -15,7 +15,7 @@
 - 按部门/群组查耗时
 - 本地缓存与刷新
 - 工作流（观测）
-- 企业自定义信息（profile）
+- 企业自定义信息（同一份缓存，两个阈值）
 - 企业必填规则（rules.json）
 - 时区与「服务器今天」
 - 已存查询（自定义 filter）

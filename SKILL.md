@@ -21,9 +21,9 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 权限：管理员可用全部功能；普通账号少了「用户名单」与部分成员接口，`resolve user` 会自动退回项目成员
 - 运行时目录默认 `~/.redmine-suite`（Windows 为 `%LOCALAPPDATA%\redmine-suite`），只读环境用 `REDMINE_SUITE_HOME` 指到可写目录
 - 同机多人/多实例用 `--profile <名字>` 隔离凭据，互不可见
-- 落地自检：`RMX doctor` 会逐项报 python / config / credential / dns / tls / client_cert / openssl / auth / permission / api_enabled / version / clock / proxy
+- 落地自检：`RMX doctor` 逐项报 python / config / credential / dns / tls / client_cert / openssl / rules / profile / timezone / auth / permission / api_enabled / version / clock / proxy（0 fail 才算通）
 
-本版本保留**基础操作**及全部有原生 REST 端点的操作：认证与证书、项目查询/改基本信息/成员/版本、问题查改建、状态流转、子任务、耗时查记改、枚举、raw 兜底。纯客户端聚合类（报表、日报周报、批量录入、任务树、负载、耗时汇总、常用项目偏好）不包含。
+本版本保留**基础操作**及全部有原生 REST 端点的操作：认证与证书、项目查询/改基本信息/成员/版本、问题查改建、状态流转、子任务、耗时查记改、枚举、raw 兜底。纯客户端聚合类（报表、日报周报、任务树、负载、耗时汇总、常用项目偏好）不包含；批量报工/批量流转属基础操作，保留。
 
 ## 0. 意图直达
 
@@ -90,10 +90,11 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 部门维度：Redmine 没有「部门」字段，部门通常是**群组**。`time list --group <名称|id>` 会取群组成员逐个查同一时间窗再合并去重，`meta` 给 `members/hours_total/group_id`；必须带 `--from/--to` 或 `--spent-on`，否则报 `RANGE_REQUIRED`
 - **时区口径**：`spent_on` 的「今天」按**服务器时区**算，不按客户端。首次确认服务器时区后固定下来：`rmx config update --server-tz +08:00`；随时核对用 `rmx meta timezone`（客户端/服务器各自时区与日期、是否同日）。未配置时按本地日期并在 `doctor` 里 warn；两边不同日时，涉及 `spent_on` 的写入请显式带 `--spent-on`
 - **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/cache/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
-- **企业自定义信息**：状态/类型/活动/自定义字段/已存查询/角色都在 `~/.redmine-suite/cache/cache-<host>-<kind>.json`（同一份文件，rmx 按 **1 小时**重取、Agent 可直接 Read **7 天**内，天数由 `config update --agent-cache-days` 决定）；`rmx profile show --md` 看聚合摘要与必填字段；规则分企业层 `rules.json` 与个人层 `rules.personal.json`，后者追加/覆盖（`extra_require`、`limits`、`defaults.activity`）；同一状态可按跟踪器细分（`transitions.<状态>.trackers.<跟踪器>.require`，`*` 为兜底）
-- **状态/跟踪器/工作流本地化**：状态与跟踪器走枚举缓存（`~/.redmine-suite/cache/cache-<host>-{status,tracker}.json`，可直接 Read）；工作流**没有 REST 端点**，改为观测式缓存 `wf-<host>.json`——每次流转取到的 `allowed_statuses` 记成「跟踪器+当前状态 → 可去状态」，用 `RMX meta workflow --md` 查看
+- **本地缓存（一份文件，两种用法）**：状态/类型/优先级/活动/自定义字段/已存查询/角色/项目/人员/成员全在 `~/.redmine-suite/cache/cache-<host>-<kind>.json`。rmx 自己取数**统一 1 小时**过期；Agent 直接 Read 的可接受天数由 `config update --agent-cache-days`（默认 7）决定，rmx 只报年龄不拦。判断「该填什么」先 `RMX profile show --md`（聚合摘要 + 必填自定义字段及其取值含义）
+- **规则分层**：企业层 `rules.json` + 个人层 `rules.personal.json`，后者 `extra_require` 追加 / `require` 替换 / `limits` 覆盖 / `defaults.activity` 补默认；同一状态可按跟踪器细分（`transitions.<状态>.trackers.<跟踪器>.require`，`*` 兜底）；`rules show` 会把规则引用的状态名/跟踪器/字段 id 与缓存对一遍
+- **工作流**：没有 REST 端点（`/workflows.json` 403），改为观测式缓存 `wf-<host>.json`——每次流转取到的 `allowed_statuses` 记成「跟踪器+当前状态 → 可去状态」，用 `RMX meta workflow --md` 查看
 - **项目配置包**：`project info` 一次抓齐基础信息/跟踪器/模块/分类/成员/版本存 `cache-<host>-proj-<id>.json`（1h），`project members`、`project versions` 都读它，不再各自发请求
-- **缓存寿命统一 1 小时**（项目 / 查询 / 群组 / 用户 / 成员 / 枚举同一阈值）：1h 内命中直接省一次请求，超时下次调用自动重取，不需要手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效
+- **rmx 取数阈值统一 1 小时**（项目/查询/群组/用户/成员/枚举/字段同一阈值）：1h 内命中省一次请求，超时下次调用自动重取，不必手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效
 - 定时/批量场景用 `RMX cache sync --if-stale`：只刷过期的，没变化就一次请求都不发
 - 过期或怀疑不新时 `RMX cache sync`（可 `--only project,user`）一次性刷新；日常业务命令（`issue list`、`time list` 等）会自动维护缓存，`project update` 成功会清项目缓存
 - 名称解析先查缓存，解析不到会自动刷新一次；`--refresh` 全局强制重取
