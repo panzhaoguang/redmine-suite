@@ -196,7 +196,7 @@ def do_uninstall(skills: Path, args) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="redmine-suite 跨平台安装器")
-    p.add_argument("--source-dir", default=str(Path(__file__).resolve().parent),
+    p.add_argument("--source-dir", default=str(Path(__file__).resolve().parent.parent),
                    help="套件源目录（默认脚本所在目录）")
     p.add_argument("--skills-dir", default=None,
                    help="skills 安装目录（默认探测 ~/.claude、~/.codebuddy、~/.workbuddy 下的 skills）")

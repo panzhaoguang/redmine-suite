@@ -13,8 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-INSTALLER = str(ROOT / "install.py")
+ROOT = Path(__file__).resolve().parents[2]
+INSTALLER = str(ROOT / "dev" / "install.py")
 
 
 def current_version() -> str:

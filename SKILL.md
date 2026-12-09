@@ -1,13 +1,6 @@
 ---
 name: redmine-suite
-description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
-allowed-tools: Bash, Read
-metadata:
-  version: "2.13.1"
-  author: "panzh"
-  requires:
-    bins: ["python3"]
-  cliHelp: "scripts/rmx --help"
+description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 
 <!-- 本文档由 AI 重构生成，发布前需人工复核。 -->

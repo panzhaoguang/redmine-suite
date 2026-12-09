@@ -3,6 +3,6 @@ __pycache__/
 *.p12
 *.pem
 _user_meta.json
-scripts/mock/_mock_state.json
-tests/fixtures/.rmx-import-state.json
+dev/mock/_mock_state.json
+dev/tests/fixtures/.rmx-import-state.json
 .DS_Store

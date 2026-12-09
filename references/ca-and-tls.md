@@ -2,6 +2,14 @@
 
 > 按需加载：仅在证书链/SAN/代理/mTLS 报错时读取；正常连接不需要。
 
+## 目录
+
+- 配置
+- 双向 TLS（mTLS）/ 客户端证书
+- 常见错误与处置（自签内网高频）
+- doctor 检查项
+- 生成自签测试证书（dev/tests/gen_cert.sh）
+
 ## 配置
 
 ```bash
@@ -113,7 +121,7 @@ rmx config update --client-cert <自定义.pem> --yes
 | proxy | HTTPS_PROXY 检测 |
 | tls_verify | https + verify_tls=false 标 fail |
 
-## 生成自签测试证书（tests/gen_cert.sh）
+## 生成自签测试证书（dev/tests/gen_cert.sh）
 
-沙箱/CI 验证用：生成自签 CA + leaf，起 TLS 版 mock server 走完整链路。见 `tests/gen_cert.sh`；
-mTLS 版（服务器强制客户端证书、p12 转换、doctor 检查项）见 `tests/test_mtls.sh`。
+沙箱/CI 验证用：生成自签 CA + leaf，起 TLS 版 mock server 走完整链路。见 `dev/tests/gen_cert.sh`；
+mTLS 版（服务器强制客户端证书、p12 转换、doctor 检查项）见 `dev/tests/test_mtls.sh`。

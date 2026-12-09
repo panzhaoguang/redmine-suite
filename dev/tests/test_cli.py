@@ -17,9 +17,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]   # dev/tests/ -> 仓库根
 RMX = str(ROOT / "scripts" / "rmx.py")
-MOCK = str(ROOT / "scripts" / "mock" / "mock_server.py")
+MOCK = str(ROOT / "dev" / "mock" / "mock_server.py")
 PORT = 8989
 BASE = f"http://127.0.0.1:{PORT}"
 

@@ -4,7 +4,7 @@
 # 用法: bash tests/test_mtls.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(dirname "$HERE")"
+ROOT="$(dirname "$(dirname "$HERE")")"
 CERTS="$HERE/mtls-certs"
 PORT=8991
 
@@ -22,7 +22,7 @@ openssl pkcs12 -export -in client.crt -inkey client.key -name staff \
 echo "客户端证书已生成: client.p12"
 
 # mTLS mock：CERT_OPTIONAL 模拟 nginx——无客户端证书返回 400 No required SSL certificate
-python3 - "$CERTS" "$PORT" "$ROOT/scripts/mock" <<'PY' &
+python3 - "$CERTS" "$PORT" "$ROOT/dev/mock" <<'PY' &
 import sys, ssl, os
 certs, port, mock_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, mock_dir)

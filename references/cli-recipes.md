@@ -2,7 +2,27 @@
 
 `RMX` = redmine-suite 目录下的 `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。单条查/改见 SKILL.md 速查表，此处只列参数细节与组合用法。
 
-本文档由 AI 重构生成，随 2.0.0 核心化改造同步，需人工复核。
+本文档由 AI 生成并随 2.13.x 维护，需人工复核。
+
+## 目录
+
+- 查询
+- 名称解析（不必先查 id）
+- 项目配置包
+- 批量改状态
+- 批量报工（一次写完一天）
+- 名称 → id：只取需要的
+- 按部门/群组查耗时
+- 本地缓存与刷新
+- 已存查询（自定义 filter）
+- 过滤与格式（--jq / -o）
+- 写入（先 dry-run，再加 --yes）
+- 项目基本信息修改（需管理权限）
+- 附件
+- 搜索与 Wiki
+- 删除
+- 配置、证书与排障
+- 写操作门禁语义
 
 ## 查询
 
@@ -33,7 +53,7 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
-## 项目配置包与书签
+## 项目配置包
 
 ```bash
 RMX project info 160 --md          # 基础信息 + 跟踪器 + 模块 + 分类 + 成员 + 版本（缓存 1h）

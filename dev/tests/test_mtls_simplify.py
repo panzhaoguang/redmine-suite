@@ -28,7 +28,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
+SKILL_DIR = Path(__file__).resolve().parents[2]
 RMX = SKILL_DIR / "scripts" / "rmx.py"
 PY = sys.executable
 

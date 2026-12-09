@@ -3,14 +3,14 @@
 # 用法: bash tests/test_tls.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(dirname "$HERE")"
+ROOT="$(dirname "$(dirname "$HERE")")"
 CERTS="$HERE/certs"
 PORT=8990
 
 bash "$HERE/gen_cert.sh" "$CERTS" >/dev/null
 
 # TLS mock：把 mock_server 套上 ssl
-python3 - "$CERTS" "$PORT" "$ROOT/scripts/mock" <<'PY' &
+python3 - "$CERTS" "$PORT" "$ROOT/dev/mock" <<'PY' &
 import sys, ssl, os
 certs, port, mock_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, mock_dir)
