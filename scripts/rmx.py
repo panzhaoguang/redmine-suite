@@ -4,13 +4,16 @@
 
 用法: scripts/rmx <command> ... [--md|--json] [--compact] [--profile NAME] [--dry-run] [--yes]
 
+范围: 认证与证书（config/cert/mtls/setup/doctor）、项目查询、问题查改建与流转、
+      耗时查与记、meta 枚举、raw 兜底。
+
 输出契约:
   成功 {"ok": true, "data": ..., "meta": {...}}
   失败 {"ok": false, "error": {"code","message","status","hint","errors"}}（stderr）
 
 代码章节索引（便于改）:
-  helpers → config/cert/mtls/setup/doctor/start → prefs → me/project → issue → time
-  → report/digest/member → meta/raw → emit/parser/main
+  helpers → config/cert/mtls/setup/doctor → me/project → issue → time
+  → meta/raw → emit/parser/main
 """
 from __future__ import annotations
 
@@ -110,17 +113,6 @@ def confirm_or_exit(args, summary: str) -> None:
         f"非交互环境执行写操作需要 --yes。将执行: {summary}",
         hint="确认无误后加 --yes 重跑；先加 --dry-run 预览 payload。",
         exit_code=EXIT_CONFIRM)
-
-
-def confirm_batch_gate(args, count: int) -> None:
-    if count <= 5:
-        return
-    if not getattr(args, "confirm_batch", False):
-        raise RedmineError(
-            "CONFIRM_BATCH_REQUIRED",
-            f"批量操作涉及 {count} 条，超过 5 条。需同时携带 --yes --confirm-batch。",
-            hint="先 --dry-run 预览影响清单，确认后加 --yes --confirm-batch。",
-            exit_code=EXIT_CONFIRM)
 
 
 def audit_call(args, client: RedmineClient | None, method, path, params=None,
@@ -595,7 +587,7 @@ def cmd_mtls_setup(args) -> int:
         "profile": profile, "pem": str(out_path), "chmod": "0600",
         "legacy_used": diag["legacy"], "loadable_by_ssl": loadable,
         "attached": True, "verified": verified,
-        "next_steps": ["rmx doctor", "rmx prefs refresh"],
+        "next_steps": ["rmx doctor", "rmx me"],
         "note": "私钥仅存于用户数据目录（0600），不进 skill 目录 / 审计 / 聊天。",
     })
     return EXIT_OK
@@ -623,34 +615,32 @@ def cmd_setup(args) -> int:
                         ],
                         "write_cmd": "echo <API_KEY> | {py} {script} config init --url <地址> --api-key-stdin",
                         "mtls_cmd": "{py} {script} mtls <p12路径> --yes",
-                        "verify": ["{py} {script} doctor", "{py} {script} prefs refresh"],
+                        "verify": ["{py} {script} doctor", "{py} {script} me"],
                         "key_hint": "bash read -s 输入时不要按 Ctrl+V（会混入 0x16 导致 nginx 400）；程序会自动清洗并提示。",
                     },
                     "steps": [
                         "echo <你的APIKey> | py -3 scripts/rmx.py config init --url https://<Redmine地址> --api-key-stdin",
                         "仅 mTLS 站点追加: rmx mtls <user.p12> --yes（自动识别 RC2 老算法、转换并挂载）",
-                        "rmx doctor 自检 → rmx prefs refresh 缓存项目列表",
+                        "rmx doctor 自检 → rmx me 确认身份",
                     ]})
         return EXIT_OK
 
     print(f"== Redmine Suite 首次配置（profile: {profile}）==", file=sys.stderr)
-    url = input("1/4 Redmine 地址（如 https://redmine.example.com）: ").strip()
+    url = input("1/3 Redmine 地址（如 https://redmine.example.com）: ").strip()
     if not url.startswith(("http://", "https://")):
         raise RedmineError("BAD_URL", f"url 缺少 http(s):// 前缀: {url}", exit_code=EXIT_USAGE)
     ca_bundle = None
     if args.ca_bundle:
         ca_bundle = args.ca_bundle
     elif url.startswith("https://"):
-        v = input("2/4 自签/企业 CA 证书路径（没有直接回车）: ").strip()
+        v = input("1/3 自签/企业 CA 证书路径（没有直接回车）: ").strip()
         if v:
             ca_bundle = os.path.expanduser(v)
-    api_key = getpass.getpass("3/4 API Key（输入不回显，在 Redmine「我的账号」页右侧获取）: ").strip()
+    api_key = getpass.getpass("2/3 API Key（输入不回显，在 Redmine「我的账号」页右侧获取）: ").strip()
     if not api_key:
         raise RedmineError("NO_API_KEY", "未提供 API Key",
                            hint="也可走管道: echo <key> | rmx config init --api-key-stdin",
                            exit_code=EXIT_AUTH)
-    default_project = input("4/4 常用项目 id/identifier（回车跳过）: ").strip() or None
-
     data = cfglib._load_config_file()
     prof = data.setdefault("profiles", {}).setdefault(profile, {})
     prof["url"] = url.rstrip("/")
@@ -666,18 +656,6 @@ def cmd_setup(args) -> int:
         client = RedmineClient(loaded2["config"])
         me = client.whoami()
         result.update({"verified": True, "login": me.get("login"), "admin": bool(me.get("admin"))})
-        if default_project:
-            prefs = load_prefs()
-            prefs["default_project"] = default_project
-            save_prefs(prefs)
-            result["default_project_saved"] = default_project
-        try:
-            rows, _m = client.get_all("/projects.json")
-            prefs = load_prefs()
-            _cache_projects(prefs, rows)
-            result["projects_cached"] = len(rows)
-        except RedmineError:
-            result["projects_cached"] = "跳过（无权限或网络受限，可稍后 rmx prefs refresh）"
         result["next"] = "rmx doctor 自检；日后变更配置用 rmx config update"
     except RedmineError as e:
         result.update({"verified": False, "verify_error": e.message})
@@ -688,198 +666,6 @@ def cmd_setup(args) -> int:
             result["verify_hint"] = e.hint
     emit(args, result)
     return EXIT_OK
-
-
-# ================================================================ prefs（个人偏好，存 ~/.redmine-suite/prefs.json）
-
-PREFS_FILE = "prefs.json"
-
-
-def _prefs_path() -> Path:
-    return cfglib.home_dir() / PREFS_FILE
-
-
-def load_prefs() -> dict:
-    p = _prefs_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"version": 1, "default_project": None, "aliases": {},
-            "projects": {}, "shortcuts": {}, "defaults": {}, "refreshed_at": None}
-
-
-def save_prefs(prefs: dict) -> None:
-    cfglib.ensure_dirs()
-    fd = os.open(_prefs_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(prefs, f, ensure_ascii=False, indent=2)
-
-
-def _cache_projects(prefs: dict, rows: list) -> None:
-    prefs["projects"] = {
-        str(p.get("id")): {"identifier": p.get("identifier"), "name": p.get("name"),
-                           "status": p.get("status"), "updated_on": p.get("updated_on")}
-        for p in rows if p.get("id")}
-    prefs["refreshed_at"] = datetime.now().isoformat(timespec="seconds")
-    save_prefs(prefs)
-
-
-def resolve_project(value, profile: str | None = None):
-    """别名 / identifier / 名称 → 项目 id。解析不了原样返回，交给服务端报错。"""
-    if value is None or str(value).strip().isdigit():
-        return value
-    key = str(value).strip()
-    prefs = load_prefs()
-    ident = (prefs.get("aliases") or {}).get(key)
-    if ident is not None:
-        return str(ident)
-    for pid, info in (prefs.get("projects") or {}).items():
-        if key in (info.get("identifier"), info.get("name")):
-            return pid
-    loaded = cfglib.load_profile(profile)
-    if not loaded["config"].get("api_key"):
-        return value
-    try:
-        client = RedmineClient(loaded["config"])
-        rows, _m = client.get_all("/projects.json")
-    except RedmineError:
-        return value
-    for p in rows:
-        if key in (p.get("identifier"), p.get("name")):
-            _cache_projects(prefs, rows)
-            return str(p["id"])
-    return value
-
-
-def cmd_prefs_show(args) -> int:
-    prefs = load_prefs()
-    stale_days = None
-    if prefs.get("refreshed_at"):
-        try:
-            dt = datetime.now() - datetime.fromisoformat(prefs["refreshed_at"])
-            stale_days = int(dt.total_seconds() // 86400)
-        except Exception:
-            pass
-    emit(args, {"path": str(_prefs_path()),
-                "default_project": prefs.get("default_project"),
-                "aliases": prefs.get("aliases", {}),
-                "shortcuts": prefs.get("shortcuts", {}),
-                "defaults": prefs.get("defaults", {}),
-                "cached_projects": len(prefs.get("projects") or {}),
-                "refreshed_at": prefs.get("refreshed_at"),
-                "stale_days": stale_days,
-                "hint": "缓存超过 7 天建议运行 rmx prefs refresh"})
-    return EXIT_OK
-
-
-def cmd_prefs_set(args) -> int:
-    prefs = load_prefs()
-    if args.default_project is not None:
-        prefs["default_project"] = args.default_project
-    if args.time_activity is not None:
-        prefs.setdefault("defaults", {})["time_activity_id"] = args.time_activity
-    for kv in (args.kv or []):
-        k, _, v = kv.partition("=")
-        if not k or not v:
-            raise RedmineError("BAD_KV", f"--set 需要 k=v 形式: {kv}", exit_code=EXIT_USAGE)
-        prefs.setdefault("defaults", {})[k] = v
-    save_prefs(prefs)
-    emit(args, {"saved": True, "path": str(_prefs_path())})
-    return EXIT_OK
-
-
-def cmd_prefs_alias(args) -> int:
-    prefs = load_prefs()
-    if args.alias_cmd == "add":
-        prefs.setdefault("aliases", {})[args.name] = args.target
-        save_prefs(prefs)
-        emit(args, {"added": {args.name: args.target},
-                    "note": "此后 --project 可直接用该别名"})
-    elif args.alias_cmd == "remove":
-        removed = (prefs.get("aliases") or {}).pop(args.name, None)
-        save_prefs(prefs)
-        emit(args, {"removed": args.name, "existed": removed is not None})
-    else:
-        emit(args, {"aliases": prefs.get("aliases", {})})
-    return EXIT_OK
-
-
-def cmd_prefs_shortcut(args) -> int:
-    prefs = load_prefs()
-    if args.sc_cmd == "add":
-        prefs.setdefault("shortcuts", {})[args.name] = args.command
-        save_prefs(prefs)
-        emit(args, {"added": {args.name: args.command},
-                    "usage": f"rmx run {args.name} [附加参数]"})
-    elif args.sc_cmd == "remove":
-        existed = (prefs.get("shortcuts") or {}).pop(args.name, None) is not None
-        save_prefs(prefs)
-        emit(args, {"removed": args.name, "existed": existed})
-    else:
-        emit(args, {"shortcuts": prefs.get("shortcuts", {})})
-    return EXIT_OK
-
-
-def cmd_prefs_refresh(args) -> int:
-    client, cfg = make_client(args)
-    t0 = time.time()
-    rows, meta = client.get_all("/projects.json")
-    audit_call(args, client, "GET", "/projects.json", t0=t0)
-    prefs = load_prefs()
-    _cache_projects(prefs, rows)
-    emit(args, {"refreshed": len(rows), "refreshed_at": prefs["refreshed_at"],
-                "projects": [{"id": p.get("id"), "name": p.get("name"),
-                              "identifier": p.get("identifier")} for p in rows]},
-         meta=meta)
-    return EXIT_OK
-
-
-def cmd_prefs_clear(args) -> int:
-    confirm_or_exit(args, "清空个人偏好 prefs.json（别名/快捷指令/项目缓存全部删除）")
-    existed = _prefs_path().exists()
-    if existed:
-        _prefs_path().unlink()
-    emit(args, {"cleared": existed})
-    return EXIT_OK
-
-
-_RUN_DEPTH = 0
-
-
-def cmd_prefs_run(args) -> int:
-    """执行保存的常用操作：rmx run <名称> [附加参数]。"""
-    global _RUN_DEPTH
-    prefs = load_prefs()
-    cmd_str = (prefs.get("shortcuts") or {}).get(args.name)
-    if not cmd_str:
-        raise RedmineError("NO_SHORTCUT", f"未定义快捷指令: {args.name}",
-                           hint="添加: rmx prefs shortcut add <名称> \"<完整 rmx 命令参数>\"",
-                           exit_code=EXIT_USAGE)
-    import shlex
-    extra = [e for e in (args.extra or []) if e != "--"]
-    # 继承外层全局参数（--md 等可能被 _extract_globals 提前摘走）
-    if getattr(args, "md", False):
-        extra.append("--md")
-    if getattr(args, "dry_run", False):
-        extra.append("--dry-run")
-    if getattr(args, "yes", False):
-        extra.append("--yes")
-    if getattr(args, "confirm_batch", False):
-        extra.append("--confirm-batch")
-    if getattr(args, "profile", None):
-        extra += ["--profile", args.profile]
-    if getattr(args, "as_user", None):
-        extra += ["--as", args.as_user]
-    argv = shlex.split(cmd_str) + extra
-    if _RUN_DEPTH >= 2:
-        raise RedmineError("RUN_NESTED", "快捷指令嵌套过深（可能形成循环）", exit_code=EXIT_USAGE)
-    _RUN_DEPTH += 1
-    try:
-        return main(argv)
-    finally:
-        _RUN_DEPTH -= 1
 
 
 # ================================================================ doctor
@@ -1009,146 +795,6 @@ def cmd_doctor(args) -> int:
     return EXIT_OK  # 健康度通过 checks[].status 表达
 
 
-def cmd_start(args) -> int:
-    """一条命令完成首用自检（配置 → 连通性 → 偏好），并直接给出下一步该做什么。"""
-    loaded = cfglib.load_profile(args.profile)
-    cfg = loaded["config"]
-    problems = cfglib.validate_profile(cfg, need_key=True)
-    if problems:
-        emit(args, {
-            "configured": False,
-            "problems": problems,
-            "next": ["RMX setup",
-                     "echo <KEY> | RMX config init --url https://<地址> --api-key-stdin",
-                     "RMX doctor"],
-        })
-        return EXIT_OK
-
-    client = RedmineClient(cfg)
-    timeout = getattr(args, "timeout", None)
-    if timeout:
-        client.timeout = timeout
-    data: dict = {"configured": True, "url": cfg.get("url")}
-    nxt: list[str] = []
-    try:
-        me = client.whoami()
-        data["me"] = {"login": me.get("login"), "id": me.get("id"),
-                      "admin": bool(me.get("admin"))}
-    except RedmineError as e:
-        data["me"] = None
-        data["error"] = {"code": e.code, "message": e.message, "hint": e.hint}
-        nxt.append("先修连通性：RMX doctor（证书/代理/mTLS 见 references/ca-and-tls.md）")
-
-    prefs = load_prefs()
-    data["prefs"] = {
-        "default_project": prefs.get("default_project"),
-        "aliases": list((prefs.get("aliases") or {}).keys()),
-        "shortcuts": list((prefs.get("shortcuts") or {}).keys()),
-        "cached_projects": len(prefs.get("projects") or {}),
-    }
-    if not prefs.get("projects"):
-        nxt.append("RMX prefs refresh            # 缓存项目列表，之后可 --project 别名")
-    if prefs.get("default_project") is None:
-        nxt.append("RMX prefs set --default-project <id>")
-    if data.get("me"):
-        nxt.append("RMX issue list --assigned me --md   # 看我的待办")
-        nxt.append("RMX issue list --project 1 --md --compact --fields id,subject,status")
-    data["next"] = nxt
-    emit(args, data)
-    return EXIT_OK
-
-
-LAUNCHER_MARK = "redmine-suite launcher"
-
-
-def _launcher_dir_default() -> Path:
-    if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(base) / "redmine-suite" / "bin"
-    return Path.home() / ".local" / "bin"
-
-
-def _on_path(directory: Path) -> bool:
-    try:
-        want = directory.resolve()
-    except OSError:
-        return False
-    for p in os.environ.get("PATH", "").split(os.pathsep):
-        try:
-            if p and Path(os.path.expanduser(p)).resolve() == want:
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def cmd_install_launcher(args) -> int:
-    """把 `rmx` 短命令装到用户目录（不改 PATH、不写系统目录）。
-
-    同样走写操作三态门禁：--dry-run 预览 → 确认（--yes）→ 写入。
-    目标位置已有非本套件生成的同名文件时拒绝覆盖（需 --force）。
-    """
-    suite_dir = Path(os.path.dirname(os.path.abspath(__file__))).parent
-    target_dir = Path(os.path.expanduser(args.dir)) if args.dir else _launcher_dir_default()
-    is_win = os.name == "nt"
-    target = target_dir / ("rmx.cmd" if is_win else "rmx")
-    script = suite_dir / "scripts" / "rmx.py"
-
-    if is_win:
-        content = ("@echo off\r\n"
-                   f"rem {LAUNCHER_MARK}\r\n"
-                   "where py >nul 2>nul\r\n"
-                   "if not errorlevel 1 (\r\n"
-                   f'  py -3 "{script}" %*\r\n'
-                   ") else (\r\n"
-                   f'  python "{script}" %*\r\n'
-                   ")\r\n")
-    else:
-        content = ("#!/usr/bin/env sh\n"
-                   f"# {LAUNCHER_MARK}\n"
-                   f'script="{script}"\n'
-                   'if command -v python3 >/dev/null 2>&1; then\n'
-                   '  exec python3 "$script" "$@"\n'
-                   'fi\n'
-                   'exec python "$script" "$@"\n')
-
-    plan = {"target": str(target), "on_path": _on_path(target_dir),
-            "points_to": str(script), "already_exists": target.exists()}
-    if args.dry_run:
-        emit(args, {"dry_run": True, "plan": plan})
-        return EXIT_OK
-    if target.exists():
-        try:
-            is_ours = LAUNCHER_MARK in target.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            is_ours = False
-        if not is_ours and not args.force:
-            raise RedmineError(
-                "LAUNCHER_EXISTS",
-                f"{target} 已存在且不是本套件生成的文件，未覆盖",
-                hint="确认可覆盖后加 --force 重跑，或用 --dir 指定其他目录。",
-                exit_code=EXIT_USAGE)
-    confirm_or_exit(args, f"写入启动器 {target}")
-
-    target_dir.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8", newline="")
-    if not is_win:
-        os.chmod(tmp, 0o755)
-    os.replace(tmp, target)
-
-    on_path = _on_path(target_dir)
-    hint = None
-    if not on_path:
-        if is_win:
-            hint = f"{target_dir} 不在 PATH 中：把它加入用户环境变量 PATH 后重开终端"
-        else:
-            hint = f"{target_dir} 不在 PATH 中：把 `export PATH=\"$PATH:{target_dir}\"` 加入 ~/.bashrc 或 ~/.zshrc"
-    emit(args, {"installed": str(target), "on_path": on_path,
-                "test": "rmx me" if on_path else f"{target} me", "hint": hint})
-    return EXIT_OK
-
-
 def socket_getaddrinfo(host):
     import socket
     return socket.getaddrinfo(host, 443)
@@ -1200,11 +846,25 @@ def urllib_request_head(url):
 # ================================================================ me / project
 
 def cmd_me(args) -> int:
+    """当前身份。默认只回摘要：管理员身份下的 /users/current.json 会带回 api_key
+    与全部 memberships，整包打印既费 token 又是凭据泄露面（输出层另有脱敏兜底）。"""
     client, cfg = make_client(args)
     t0 = time.time()
     me = client.whoami()
     audit_call(args, client, "GET", "/users/current.json", t0=t0)
-    emit(args, me)
+    if getattr(args, "full", False):
+        emit(args, me)
+        return EXIT_OK
+    memberships = me.get("memberships") or []
+    emit(args, {
+        "id": me.get("id"),
+        "login": me.get("login"),
+        "name": f"{me.get('lastname') or ''}{me.get('firstname') or ''}".strip() or None,
+        "mail": me.get("mail"),
+        "admin": bool(me.get("admin")),
+        "status": me.get("status"),
+        "memberships": len(memberships),
+    })
     return EXIT_OK
 
 
@@ -1217,7 +877,13 @@ def cmd_project_list(args) -> int:
     if include:
         params["include"] = include
     t0 = time.time()
-    projects, meta = client.get_all("/projects.json", params)
+    if getattr(args, "limit", None):
+        params["limit"] = args.limit
+        data = client.get("/projects.json", params) or {}
+        projects = data.get("projects", [])
+        meta = {"total": data.get("total_count"), "returned": len(projects)}
+    else:
+        projects, meta = client.get_all("/projects.json", params)
     audit_call(args, client, "GET", "/projects.json", params, t0=t0)
     emit(args, projects, meta_with_warnings(meta, []), md=_md_projects(projects) if args.md else None)
     return EXIT_OK
@@ -1237,104 +903,6 @@ def cmd_project_show(args) -> int:
     data = client.get(f"/projects/{args.id}.json", params)
     audit_call(args, client, "GET", f"/projects/{args.id}.json", params, t0=t0)
     emit(args, (data or {}).get("project", data))
-    return EXIT_OK
-
-
-def cmd_project_update(args) -> int:
-    """修改项目基本信息（PUT /projects/:id.json）。需要管理权限，无权限时报错并提示。"""
-    te: dict = {}
-    if args.name:
-        te["name"] = args.name
-    if args.desc is not None:
-        te["description"] = args.desc
-    if args.is_public is not None:
-        te["is_public"] = args.is_public
-    if args.inherit_members is not None:
-        te["inherit_members"] = args.inherit_members
-    if not te:
-        raise RedmineError("NOTHING_TO_UPDATE",
-                           "未指定任何要修改的字段（--name/--desc/--is-public/--inherit-members）",
-                           exit_code=EXIT_USAGE)
-    client, cfg = make_client(args)
-    # 先取原值做预览（404/无权限在这里暴露）
-    t0 = time.time()
-    cur = client.get(f"/projects/{args.id}.json")
-    audit_call(args, client, "GET", f"/projects/{args.id}.json", t0=t0)
-    cur_p = (cur or {}).get("project", {})
-
-    path = f"/projects/{args.id}.json"
-    payload = {"project": te}
-    if args.dry_run:
-        emit(args, {"dry_run": True, "method": "PUT", "path": path,
-                   "current": {k: cur_p.get(k) for k in ("name", "description", "is_public")},
-                   "payload": payload})
-        audit_call(args, client, "PUT", path, ok=True, dry_run=True)
-        return EXIT_OK
-    changes = "; ".join(f"{k}: {cur_p.get(k)!r} → {v!r}" for k, v in te.items())
-    confirm_or_exit(args, f"修改项目 #{args.id}（{changes}）")
-    t0 = time.time()
-    client.request("PUT", path, body=payload)
-    audit_call(args, client, "PUT", path, t0=t0)
-    emit(args, {"id": args.id, "updated": te})
-    return EXIT_OK
-
-
-def cmd_project_members(args) -> int:
-    client, cfg = make_client(args)
-    warnings = []
-    t0 = time.time()
-    members, meta = client.get_all(f"/projects/{args.id}/memberships.json")
-    audit_call(args, client, "GET", f"/projects/{args.id}/memberships.json", t0=t0)
-    out_rows = []
-    for m in members:
-        roles = [r.get("name") for r in m.get("roles", [])]
-        user = m.get("user") or m.get("group") or {}
-        out_rows.append({
-            "membership_id": m.get("id"),
-            "user_id": user.get("id"),
-            "name": user.get("name") or f"#{user.get('id')}",
-            "type": "group" if m.get("group") else "user",
-            "roles": roles,
-            "inherited": [r.get("name") for r in m.get("roles", []) if r.get("inherited")],
-        })
-    # 需要更多用户属性时才试 /users.json（大概率 403）
-    if args.with_users:
-        try:
-            client.get("/users.json", {"limit": 1})
-            warnings.append("/users.json 可访问（管理员）")
-        except RedmineError:
-            warnings.append("/users.json 不可访问（非管理员），成员信息来自 memberships.json 降级")
-    emit(args, out_rows, meta_with_warnings(meta, warnings),
-         md=output.md_table(["membership", "user", "姓名", "类型", "角色"],
-                            [[r["membership_id"], r["user_id"], r["name"], r["type"],
-                              ",".join(r["roles"])] for r in out_rows], "项目成员") if args.md else None)
-    return EXIT_OK
-
-
-def cmd_project_versions(args) -> int:
-    client, cfg = make_client(args)
-    params = {}
-    if args.status:
-        params["status"] = args.status
-    t0 = time.time()
-    data = client.get(f"/projects/{args.id}/versions.json", params)
-    audit_call(args, client, "GET", f"/projects/{args.id}/versions.json", params, t0=t0)
-    versions = (data or {}).get("versions", [])
-    rows = []
-    for v in versions:
-        est = num.parse_hours(v.get("estimated_hours"))
-        spent = num.parse_hours(v.get("spent_hours"))
-        rows.append({
-            "id": v.get("id"), "name": v.get("name"), "status": v.get("status"),
-            "due_date": v.get("due_date"), "sharing": v.get("sharing"),
-            "estimated_hours": est, "spent_hours": spent,
-            "description": v.get("description"),
-        })
-    emit(args, rows,
-         md=output.md_table(["ID", "版本", "状态", "到期", "预估", "已用"],
-                            [[r["id"], r["name"], r["status"], r["due_date"],
-                              num.fmt_hours(r["estimated_hours"]),
-                              num.fmt_hours(r["spent_hours"])] for r in rows], "版本/里程碑") if args.md else None)
     return EXIT_OK
 
 
@@ -1610,32 +1178,6 @@ def cmd_issue_transition(args) -> int:
     return EXIT_OK
 
 
-def cmd_issue_bulk_update(args) -> int:
-    client, cfg = make_client(args)
-    ids = [int(x) for x in str(args.ids).replace(" ", "").split(",") if x.strip()]
-    confirm_batch_gate(args, len(ids))
-    issue = _issue_payload_from_args(args)
-    if not issue:
-        raise RedmineError("NOTHING_TO_UPDATE", "未提供任何要更新的字段", exit_code=EXIT_USAGE)
-    results = []
-    for iid in ids:
-        path = f"/issues/{iid}.json"
-        try:
-            if args.dry_run:
-                results.append({"id": iid, "dry_run": True})
-                continue
-            client.request("PUT", path, body={"issue": issue})
-            audit_call(args, client, "PUT", path)
-            results.append({"id": iid, "ok": True})
-        except RedmineError as e:
-            results.append({"id": iid, "ok": False, "error": e.to_dict()})
-    failed = [r for r in results if not r.get("ok")]
-    emit(args, {"requested": len(ids), "succeeded": len(ids) - len(failed),
-                "failed": len(failed), "results": results},
-         meta_with_warnings({}, [f"{len(failed)} 条失败"] if failed else []))
-    return EXIT_OK
-
-
 # ================================================================ time
 
 def _time_params(args) -> dict:
@@ -1659,7 +1201,13 @@ def cmd_time_list(args) -> int:
     client, cfg = make_client(args)
     params = _time_params(args)
     t0 = time.time()
-    entries, meta = client.get_all("/time_entries.json", params)
+    if getattr(args, "limit", None):
+        params["limit"] = args.limit
+        data = client.get("/time_entries.json", params) or {}
+        entries = data.get("time_entries", [])
+        meta = {"total": data.get("total_count"), "returned": len(entries)}
+    else:
+        entries, meta = client.get_all("/time_entries.json", params)
     audit_call(args, client, "GET", "/time_entries.json", params, t0=t0)
     for e in entries:
         e["hours_value"] = num.parse_hours(e.get("hours"))
@@ -1673,40 +1221,6 @@ def cmd_time_list(args) -> int:
                               num.fmt_hours(e.get("hours_value")),
                               e.get("comments") or "-"] for e in entries],
                             "耗时记录") if args.md else None)
-    return EXIT_OK
-
-
-def cmd_time_summary(args) -> int:
-    client, cfg = make_client(args)
-    params = _time_params(args)
-    t0 = time.time()
-    entries, meta = client.get_all("/time_entries.json", params)
-    audit_call(args, client, "GET", "/time_entries.json", params, t0=t0)
-
-    by = args.by
-    key_fn = {
-        "user": lambda e: output.pick(e, "user", "name") or f"#{output.pick(e, 'user', 'id')}",
-        "project": lambda e: output.pick(e, "project", "name") or f"#{output.pick(e, 'project', 'id')}",
-        "activity": lambda e: output.pick(e, "activity", "name") or "?",
-        "day": lambda e: e.get("spent_on") or "?",
-    }.get(by)
-    if key_fn is None:
-        raise RedmineError("BAD_GROUP", f"--by 只支持 user/project/activity/day，收到 {by}",
-                           exit_code=EXIT_USAGE)
-    agg: dict = {}
-    count: dict = {}
-    for e in entries:
-        k = key_fn(e)
-        agg[k] = round(agg.get(k, 0.0) + (num.parse_hours(e.get("hours")) or 0.0), 2)
-        count[k] = count.get(k, 0) + 1
-    data = [{"group": k, "hours": v, "entries": count[k]}
-            for k, v in sorted(agg.items(), key=lambda kv: -kv[1])]
-    data.append({"group": "TOTAL", "hours": round(sum(agg.values()), 2),
-                 "entries": len(entries)})
-    emit(args, data,
-         md=output.md_table(["分组", "工时(h)", "条数"],
-                            [[d["group"], num.fmt_hours(d["hours"]), d["entries"]] for d in data],
-                            f"工时汇总（按{by}）") if args.md else None)
     return EXIT_OK
 
 
@@ -1748,781 +1262,6 @@ def cmd_time_log(args) -> int:
     created = (data or {}).get("time_entry", {})
     emit(args, {"id": created.get("id"), "hours": created.get("hours"),
                 "spent_on": created.get("spent_on")})
-    return EXIT_OK
-
-
-def cmd_time_update(args) -> int:
-    """修改单条耗时（PUT /time_entries/:id.json）。只改传入的字段，先 GET 原值做对比预览。"""
-    client, cfg = make_client(args)
-    # 先取原值（无权限/不存在会在这里报错）
-    t0 = time.time()
-    cur = client.get(f"/time_entries/{args.id}.json")
-    audit_call(args, client, "GET", f"/time_entries/{args.id}.json", t0=t0)
-    cur_te = (cur or {}).get("time_entry", {})
-
-    te: dict = {}
-    if args.hours is not None:
-        te["hours"] = float(args.hours)
-    if args.spent_on:
-        te["spent_on"] = args.spent_on
-    if args.activity:
-        te["activity_id"] = args.activity
-    if args.issue:
-        te["issue_id"] = args.issue
-    if args.comment is not None:
-        if len(args.comment) > 255:
-            raise RedmineError("COMMENT_TOO_LONG", "comments 上限 255 字符",
-                               exit_code=EXIT_USAGE)
-        te["comments"] = args.comment
-    if args.user:
-        te["user_id"] = args.user
-    if not te:
-        raise RedmineError("NOTHING_TO_UPDATE",
-                           "未指定任何要修改的字段（--hours/--spent-on/--activity/--issue/--comment/--user）",
-                           exit_code=EXIT_USAGE)
-
-    path = f"/time_entries/{args.id}.json"
-    payload = {"time_entry": te}
-    if args.dry_run:
-        emit(args, {"dry_run": True, "method": "PUT", "path": path,
-                   "current": {"hours": cur_te.get("hours"), "spent_on": cur_te.get("spent_on"),
-                               "comments": cur_te.get("comments")},
-                   "payload": payload})
-        audit_call(args, client, "PUT", path, ok=True, dry_run=True)
-        return EXIT_OK
-    changes = "; ".join(f"{k}: {cur_te.get(k)} → {v}" for k, v in te.items())
-    confirm_or_exit(args, f"修改耗时 #{args.id}（{changes}）")
-    t0 = time.time()
-    client.request("PUT", path, body=payload)
-    audit_call(args, client, "PUT", path, t0=t0)
-    emit(args, {"id": args.id, "updated": te})
-    return EXIT_OK
-
-
-def cmd_time_activities(args) -> int:
-    client, cfg = make_client(args)
-    t0 = time.time()
-    data = client.get("/enumerations/time_entry_activities.json")
-    audit_call(args, client, "GET", "/enumerations/time_entry_activities.json", t0=t0)
-    acts = (data or {}).get("time_entry_activities", [])
-    emit(args, acts,
-         md=output.md_table(["ID", "活动", "默认"],
-                            [[a.get("id"), a.get("name"), "是" if a.get("default") else "-"]
-                             for a in acts], "工时活动类型") if args.md else None)
-    return EXIT_OK
-
-
-# ================================================================ issue import / tree / followup
-
-def _parse_import_plan(text: str) -> list[dict]:
-    """解析批量建单计划。
-
-    格式约定（Markdown）：
-      ## 需求标题        -> 父需求；其后、下一个 ## 之前的非列表行作为描述
-      - 子任务标题       -> 该父需求下的子任务
-      - [ ] 子任务标题   -> 同上（复选框写法兼容）
-      # 注释行           -> 忽略
-    """
-    import re as _re
-    plans: list[dict] = []
-    current: dict | None = None
-    for raw in text.splitlines():
-        line = raw.rstrip()
-        s = line.strip()
-        if not s or s.startswith("#") and not s.startswith("##"):
-            if s.startswith("#") and not s.startswith("##"):
-                continue
-            if not s:
-                continue
-        if s.startswith("## "):
-            if current:
-                plans.append(current)
-            current = {"subject": s[3:].strip(), "description": "", "children": []}
-        elif s.startswith("- ") and current is not None:
-            title = s[2:].strip()
-            if title.startswith("[ ]"):
-                title = title[3:].strip()
-            elif title.startswith("[x]"):
-                title = title[3:].strip()
-            if title:
-                current["children"].append({"subject": title})
-        elif current is not None:
-            current["description"] += (line + "\n").lstrip()
-    if current:
-        plans.append(current)
-    return plans
-
-
-def cmd_issue_import(args) -> int:
-    if not args.file:
-        raise RedmineError("MISSING_FILE", "issue import 需要 --file", exit_code=EXIT_USAGE)
-    if not args.project:
-        raise RedmineError("MISSING_PROJECT", "issue import 需要 --project", exit_code=EXIT_USAGE)
-    plan_path = Path(os.path.expanduser(args.file))
-    if not plan_path.exists():
-        raise RedmineError("FILE_NOT_FOUND", f"计划文件不存在: {args.file}", exit_code=EXIT_USAGE)
-    plans = _parse_import_plan(plan_path.read_text(encoding="utf-8"))
-    if not plans:
-        raise RedmineError("EMPTY_PLAN", "计划文件没有解析出任何「## 需求」标题",
-                           hint="格式：## 需求标题 + 描述行；其下用 - 列出子任务",
-                           exit_code=EXIT_USAGE)
-
-    total = sum(1 + len(p["children"]) for p in plans)
-    client, cfg = make_client(args)
-    if not args.dry_run:
-        # 批量导入：入口一次性确认；>5 条额外要求 --confirm-batch
-        confirm_batch_gate(args, total)
-        confirm_or_exit(args, f"向项目 {args.project} 批量导入 {total} 条（父需求+子任务）")
-    state_file = plan_path.parent / ".rmx-import-state.json"
-
-    # 续跑：读取已建 id
-    done: dict = {}
-    if args.resume and state_file.exists():
-        try:
-            done = json.loads(state_file.read_text(encoding="utf-8")).get("done", {})
-        except Exception:
-            done = {}
-        output.warn(f"续跑模式：已跳过 {len(done)} 条已建记录")
-
-    def plan_key(subject: str) -> str:
-        return subject
-
-    results = []
-    state_dirty = False
-    for p in plans:
-        key = plan_key(p["subject"])
-        dry = bool(args.dry_run)
-        # 1) 父需求
-        if key in done:
-            parent_id = done[key]
-            results.append({"subject": p["subject"], "id": parent_id, "skipped": True})
-        elif dry:
-            parent_id = None
-            dry_payload = {"project_id": int(args.project), "subject": p["subject"]}
-            if p["description"].strip():
-                dry_payload["description"] = p["description"].strip()
-            if args.tracker:
-                dry_payload["tracker_id"] = args.tracker
-            results.append({"subject": p["subject"], "dry_run": dry_payload})
-        else:
-            payload = {"issue": {"project_id": int(args.project), "subject": p["subject"]}}
-            if p["description"].strip():
-                payload["issue"]["description"] = p["description"].strip()
-            if args.tracker:
-                payload["issue"]["tracker_id"] = args.tracker
-            if args.priority:
-                payload["issue"]["priority_id"] = args.priority
-            if args.version:
-                payload["issue"]["fixed_version_id"] = args.version
-            if args.assignee:
-                payload["issue"]["assigned_to_id"] = args.assignee
-            if args.dry_run:
-                results.append({"subject": p["subject"], "dry_run": payload["issue"]})
-                continue
-            t0 = time.time()
-            data = client.request("POST", "/issues.json", body=payload)
-            audit_call(args, client, "POST", "/issues.json", t0=t0)
-            parent_id = (data or {}).get("issue", {}).get("id")
-            done[key] = parent_id
-            state_dirty = True
-            results.append({"subject": p["subject"], "id": parent_id})
-        # 2) 子任务
-        for c in p["children"]:
-            ckey = f"{key}/{c['subject']}"
-            if not dry and ckey in done:
-                results.append({"subject": c["subject"], "id": done[ckey],
-                                "parent": parent_id, "skipped": True})
-                continue
-            payload = {"issue": {"project_id": int(args.project),
-                                 "subject": c["subject"],
-                                 "parent_issue_id": parent_id}}
-            if args.tracker:
-                payload["issue"]["tracker_id"] = args.tracker
-            if dry:
-                results.append({"subject": c["subject"], "parent": parent_id,
-                                "dry_run": payload["issue"]})
-                continue
-            t0 = time.time()
-            data = client.request("POST", "/issues.json", body=payload)
-            audit_call(args, client, "POST", "/issues.json", t0=t0)
-            cid = (data or {}).get("issue", {}).get("id")
-            done[ckey] = cid
-            state_dirty = True
-            results.append({"subject": c["subject"], "id": cid, "parent": parent_id})
-        if state_dirty and not args.dry_run:
-            state_file.write_text(json.dumps({"done": done}, ensure_ascii=False),
-                                  encoding="utf-8")
-
-    created = [r for r in results if r.get("id") and not r.get("skipped")]
-    skipped = [r for r in results if r.get("skipped")]
-    emit(args, {"total_planned": total, "created": len(created),
-                "skipped": len(skipped), "dry_run": bool(args.dry_run),
-                "results": results,
-                "state_file": str(state_file) if not args.dry_run else None},
-         md=output.md_table(["主题", "ID", "父", "备注"],
-                            [[r["subject"], r.get("id", "-"), r.get("parent", "-"),
-                              "跳过(已建)" if r.get("skipped") else
-                              ("dry-run" if r.get("dry_run") else "新建")]
-                             for r in results], "导入结果") if args.md else None)
-    return EXIT_OK
-
-
-def _build_tree(issues: list) -> dict:
-    """按 parent.id 建树。返回 {children_map, by_id, roots}。"""
-    by_id = {i["id"]: i for i in issues}
-    children_map: dict = {}
-    roots = []
-    for i in issues:
-        parent = (i.get("parent") or {}).get("id")
-        if parent and parent in by_id:
-            children_map.setdefault(parent, []).append(i["id"])
-        else:
-            roots.append(i["id"])
-    return {"children_map": children_map, "by_id": by_id, "roots": roots}
-
-
-def _weighted_progress(node_id: int, tree: dict) -> tuple[int, int | None]:
-    """返回 (redmine_done_ratio, 按子任务加权进度 或 None)。"""
-    issue = tree["by_id"][node_id]
-    kids = tree["children_map"].get(node_id, [])
-    if not kids:
-        return issue.get("done_ratio", 0), None
-    vals = []
-    all_closed = True
-    for k in kids:
-        kid = tree["by_id"][k]
-        w, _ = _weighted_progress(k, tree)
-        vals.append(kid.get("done_ratio", 0) if w is None else w)
-        if not (output.pick(kid, "status") or {}).get("is_closed", False) and \
-           str(output.pick(kid, "status", "id")) not in ("5", "6"):
-            all_closed = False
-    if not vals:
-        return issue.get("done_ratio", 0), None
-    return issue.get("done_ratio", 0), round(sum(vals) / len(vals))
-
-
-def _issue_is_closed(issue: dict) -> bool:
-    st = output.pick(issue, "status") or {}
-    return bool(st.get("is_closed"))
-
-
-def cmd_issue_tree(args) -> int:
-    client, cfg = make_client(args)
-    t0 = time.time()
-    if args.project:
-        issues, meta = client.get_all("/issues.json",
-                                      {"project_id": args.project, "status_id": "*"})
-        audit_call(args, client, "GET", "/issues.json",
-                   {"project_id": args.project, "status_id": "*"}, t0=t0)
-    elif args.id:
-        # 拉单条及其所有子孙：逐层 parent_id 查询，限 3 层
-        root = (client.get(f"/issues/{args.id}.json") or {}).get("issue", {})
-        audit_call(args, client, "GET", f"/issues/{args.id}.json", t0=t0)
-        issues = [root]
-        frontier = [args.id]
-        for _depth in range(3):
-            nxt = []
-            for pid in frontier:
-                kids, _m = client.get_all("/issues.json", {"parent_id": pid, "status_id": "*"})
-                audit_call(args, client, "GET", "/issues.json", {"parent_id": pid}, t0=t0)
-                issues.extend(kids)
-                nxt.extend(k["id"] for k in kids)
-            frontier = nxt
-            if not frontier:
-                break
-        meta = {"returned": len(issues), "endpoint": f"/issues/{args.id}.json tree"}
-    else:
-        raise RedmineError("TARGET_REQUIRED", "issue tree 需要 --project 或 --id",
-                           exit_code=EXIT_USAGE)
-
-    tree = _build_tree(issues)
-    out = []
-
-    def walk(nid: int, depth: int, path: list):
-        issue = tree["by_id"][nid]
-        redmine_p, weighted = _weighted_progress(nid, tree)
-        entry = {
-            "id": nid, "depth": depth, "path": path + [nid],
-            "subject": issue.get("subject"),
-            "status": output.pick(issue, "status", "name"),
-            "assigned_to": output.pick(issue, "assigned_to", "name") or "未指派",
-            "due_date": issue.get("due_date"),
-            "done_ratio": redmine_p,
-            "weighted_progress": weighted,
-        }
-        out.append(entry)
-        for k in tree["children_map"].get(nid, []):
-            walk(k, depth + 1, path + [nid])
-
-    for rid in tree["roots"]:
-        walk(rid, 0, [])
-
-    md_lines = []
-    if args.md:
-        md_lines.append("## 任务树")
-        md_lines.append("")
-        for e in out:
-            indent = "  " * e["depth"]
-            prog = f"{e['done_ratio']}%"
-            if e["weighted_progress"] is not None and e["weighted_progress"] != e["done_ratio"]:
-                prog += f"(按子任务加权 {e['weighted_progress']}%)"
-            md_lines.append(f"- {indent}#{e['id']} [{e['status']}] {e['subject']}"
-                            f" — {e['assigned_to']} | 进度 {prog} | 到期 {e['due_date'] or '-'}")
-    emit(args, out, meta_with_warnings({"returned": len(out), "roots": len(tree["roots"])}, []),
-         md="\n".join(md_lines) if args.md else None)
-    return EXIT_OK
-
-
-def cmd_issue_subtask(args) -> int:
-    client, cfg = make_client(args)
-    if not args.parent:
-        raise RedmineError("MISSING_PARENT", "issue subtask 需要 --parent", exit_code=EXIT_USAGE)
-    if not args.subject:
-        raise RedmineError("MISSING_SUBJECT", "issue subtask 需要 --subject", exit_code=EXIT_USAGE)
-    payload = {"issue": {"project_id": args.project, "subject": args.subject,
-                         "parent_issue_id": args.parent}}
-    if args.tracker:
-        payload["issue"]["tracker_id"] = args.tracker
-    if args.assignee:
-        payload["issue"]["assigned_to_id"] = args.assignee
-    if args.desc:
-        payload["issue"]["description"] = args.desc
-    if args.dry_run:
-        emit(args, {"dry_run": True, "method": "POST", "path": "/issues.json",
-                    "payload": payload})
-        audit_call(args, client, "POST", "/issues.json", ok=True, dry_run=True)
-        return EXIT_OK
-    confirm_or_exit(args, f"为 #{args.parent} 创建子任务「{args.subject}」")
-    t0 = time.time()
-    data = client.request("POST", "/issues.json", body=payload)
-    audit_call(args, client, "POST", "/issues.json", t0=t0)
-    created = (data or {}).get("issue", {})
-    emit(args, {"id": created.get("id"), "parent": args.parent,
-                "subject": created.get("subject")})
-    return EXIT_OK
-
-
-def cmd_issue_followup(args) -> int:
-    """跟进清单：超期 / 长期无更新 / 子任务全完但父任务未关 / 未指派。"""
-    from datetime import datetime, timedelta, timezone
-
-    client, cfg = make_client(args)
-    if not args.project:
-        raise RedmineError("MISSING_PROJECT", "issue followup 需要 --project",
-                           exit_code=EXIT_USAGE)
-    today = datetime.now().date()
-    stale_cutoff = (datetime.now() - timedelta(days=args.stale_days)).strftime("%Y-%m-%dT%H:%M")
-    t0 = time.time()
-    issues, meta = client.get_all("/issues.json",
-                                  {"project_id": args.project, "status_id": "open"})
-    audit_call(args, client, "GET", "/issues.json",
-               {"project_id": args.project, "status_id": "open"}, t0=t0)
-
-    tree = _build_tree([{**i, "id": i["id"]} for i in issues])
-    overdue, stale, unassigned, parent_stuck = [], [], [], []
-    id_set = set(tree["by_id"].keys())
-    for i in issues:
-        flags = []
-        if i.get("due_date"):
-            try:
-                if datetime.strptime(i["due_date"], "%Y-%m-%d").date() < today:
-                    flags.append("overdue")
-            except ValueError:
-                pass
-        if (i.get("updated_on") or "")[:16] < stale_cutoff:
-            flags.append("stale")
-        if not i.get("assigned_to"):
-            flags.append("unassigned")
-        entry = {"id": i["id"], "subject": i.get("subject"),
-                 "status": output.pick(i, "status", "name"),
-                 "assigned_to": output.pick(i, "assigned_to", "name") or None,
-                 "due_date": i.get("due_date"),
-                 "updated_on": i.get("updated_on"), "flags": flags}
-        if "overdue" in flags:
-            days = (today - datetime.strptime(i["due_date"], "%Y-%m-%d").date()).days
-            entry["overdue_days"] = days
-            overdue.append(entry)
-        if "stale" in flags:
-            stale.append(entry)
-        if "unassigned" in flags:
-            unassigned.append(entry)
-        # 子任务全关但父任务仍 open（父任务在本项目集合内）
-        kids = tree["children_map"].get(i["id"], [])
-        if kids and all(_issue_is_closed(tree["by_id"][k]) for k in kids):
-            parent_stuck.append(entry)
-
-    data = {"overdue": overdue, "stale": stale, "unassigned": unassigned,
-            "parent_all_children_closed": parent_stuck,
-            "stale_days": args.stale_days,
-            "scanned_open": len(issues)}
-    md = None
-    if args.md:
-        lines = [f"## 跟进清单（项目 {args.project}，扫描 open {len(issues)} 条）", ""]
-        lines.append(f"### 超期（{len(overdue)}）")
-        lines += [f"- #{e['id']} {e['subject']} — {e['assigned_to'] or '未指派'}"
-                  f" | 到期 {e['due_date']} | 超期 {e.get('overdue_days', '?')} 天"
-                  for e in overdue] or ["- 无"]
-        lines.append("")
-        lines.append(f"### 长期无更新（>{args.stale_days} 天，{len(stale)}）")
-        lines += [f"- #{e['id']} {e['subject']} — 最后更新 {(e['updated_on'] or '')[:10]}"
-                  for e in stale] or ["- 无"]
-        lines.append("")
-        lines.append(f"### 子任务已全部关闭但父任务未关（{len(parent_stuck)}）")
-        lines += [f"- #{e['id']} {e['subject']} — {e['assigned_to'] or '未指派'}"
-                  for e in parent_stuck] or ["- 无"]
-        lines.append("")
-        lines.append(f"### 未指派（{len(unassigned)}）")
-        lines += [f"- #{e['id']} {e['subject']}" for e in unassigned] or ["- 无"]
-        md = "\n".join(lines)
-    emit(args, data, meta_with_warnings(meta, []), md=md)
-    return EXIT_OK
-
-
-# ================================================================ member load / report / digest
-
-def cmd_member_load(args) -> int:
-    """成员负载：open issue 数 + 区间工时， memberships 降级取成员。"""
-    client, cfg = make_client(args)
-    if not args.id:
-        raise RedmineError("MISSING_PROJECT", "member load 需要 --project",
-                           exit_code=EXIT_USAGE)
-    project_ref = args.id
-    t0 = time.time()
-    members, _m = client.get_all(f"/projects/{project_ref}/memberships.json")
-    audit_call(args, client, "GET", f"/projects/{project_ref}/memberships.json", t0=t0)
-    warnings = []
-    if not members:
-        raise RedmineError("NO_MEMBERS", f"项目 {project_ref} 无可见成员",
-                           hint="确认对该项目有查看权限", exit_code=errmod.EXIT_FORBIDDEN)
-
-    # 项目维度缓存每个成员的 open issue / 工时
-    params_issue = {"project_id": project_ref, "status_id": "open",
-                    "limit": 100, "sort": "id"}
-    t0 = time.time()
-    open_issues, _m2 = client.get_all("/issues.json", params_issue)
-    audit_call(args, client, "GET", "/issues.json", params_issue, t0=t0)
-    params_time = {"project_id": project_ref, "limit": 100}
-    if args.from_date:
-        params_time["from"] = args.from_date
-    if args.to_date:
-        params_time["to"] = args.to_date
-    t0 = time.time()
-    entries, _m3 = client.get_all("/time_entries.json", params_time)
-    audit_call(args, client, "GET", "/time_entries.json", params_time, t0=t0)
-
-    open_by_user: dict = {}
-    for i in open_issues:
-        uid = output.pick(i, "assigned_to", "id")
-        if uid:
-            open_by_user[uid] = open_by_user.get(uid, 0) + 1
-    hours_by_user: dict = {}
-    for e in entries:
-        uid = output.pick(e, "user", "id")
-        hours_by_user[uid] = round(
-            hours_by_user.get(uid, 0.0) + (num.parse_hours(e.get("hours")) or 0.0), 2)
-
-    rows = []
-    for m in members:
-        u = m.get("user") or m.get("group") or {}
-        uid = u.get("id")
-        roles = ",".join(r.get("name") for r in m.get("roles", []))
-        rows.append({
-            "id": uid, "name": u.get("name") or f"#{uid}",
-            "type": "group" if m.get("group") else "user",
-            "roles": roles,
-            "open_issues": open_by_user.get(uid, 0),
-            "hours": hours_by_user.get(uid, 0.0),
-        })
-    rows.sort(key=lambda r: -r["open_issues"])
-    warnings.append(f"覆盖口径：open issue {len(open_issues)} 条 / 工时记录 {len(entries)} 条（仅统计可见数据）")
-    emit(args, rows, meta_with_warnings({"returned": len(rows)}, warnings),
-         md=output.md_table(["成员", "类型", "角色", "待办(open)", f"工时(h)"],
-                            [[r["name"], r["type"], r["roles"], r["open_issues"],
-                              num.fmt_hours(r["hours"])] for r in rows],
-                            f"成员负载（项目 {project_ref}）") if args.md else None)
-    return EXIT_OK
-
-
-def _collect_project_health(client, project_id: str, stale_days: int) -> dict:
-    """项目健康度基础数据。"""
-    from datetime import datetime, timedelta
-    today = datetime.now().date()
-    stale_cutoff = (datetime.now() - timedelta(days=stale_days)).strftime("%Y-%m-%dT%H:%M")
-    open_issues, _ = client.get_all("/issues.json",
-                                    {"project_id": project_id, "status_id": "open"})
-    closed_issues, _ = client.get_all("/issues.json",
-                                      {"project_id": project_id, "status_id": "closed"})
-    overdue = [i for i in open_issues
-               if i.get("due_date") and _safe_date(i["due_date"]) and
-               _safe_date(i["due_date"]) < today]
-    unassigned = [i for i in open_issues if not i.get("assigned_to")]
-    stale = [i for i in open_issues if (i.get("updated_on") or "")[:16] < stale_cutoff]
-    avg_progress = (round(sum(i.get("done_ratio", 0) for i in open_issues) / len(open_issues))
-                    if open_issues else 0)
-    return {"project": project_id,
-            "open": len(open_issues), "closed": len(closed_issues),
-            "overdue": len(overdue), "overdue_ids": [i["id"] for i in overdue][:20],
-            "unassigned": len(unassigned), "unassigned_ids": [i["id"] for i in unassigned][:20],
-            "stale": len(stale), "stale_days": stale_days,
-            "avg_progress": avg_progress}
-
-
-def _safe_date(s):
-    from datetime import datetime
-    try:
-        return datetime.strptime(s, "%Y-%m-%d").date()
-    except (ValueError, TypeError):
-        return None
-
-
-def cmd_report_project(args) -> int:
-    client, cfg = make_client(args)
-    if not args.project:
-        raise RedmineError("MISSING_PROJECT", "report project 需要 --project",
-                           exit_code=EXIT_USAGE)
-    health = _collect_project_health(client, args.project, args.stale_days)
-    # 版本进度
-    versions = []
-    try:
-        data = client.get(f"/projects/{args.project}/versions.json", {"status": "open"})
-        versions = (data or {}).get("versions", [])
-    except RedmineError as e:
-        pass
-    vrows = [{"name": v.get("name"), "due_date": v.get("due_date"),
-              "estimated_hours": num.parse_hours(v.get("estimated_hours")),
-              "spent_hours": num.parse_hours(v.get("spent_hours"))}
-             for v in versions]
-    md_lines = [f"## 项目健康度（{args.project}）", "",
-                f"- open {health['open']} / closed {health['closed']}，平均进度 {health['avg_progress']}%",
-                f"- 超期 {health['overdue']}（{health['overdue_ids'][:10] or '无'}）",
-                f"- 未指派 {health['unassigned']}",
-                f"- {health['stale_days']} 天无更新 {health['stale']}",
-                ""]
-    if vrows:
-        md_lines.append("### 开放版本")
-        md_lines += [f"- {v['name']} | 到期 {v['due_date'] or '-'} | "
-                     f"预估 {num.fmt_hours(v['estimated_hours'])} / 已用 {num.fmt_hours(v['spent_hours'])}"
-                     for v in vrows]
-    emit(args, {"health": health, "open_versions": vrows},
-         md="\n".join(md_lines) if args.md else None)
-    return EXIT_OK
-
-
-def cmd_report_dept(args) -> int:
-    """跨项目汇总：--projects 逗号分隔。"""
-    client, cfg = make_client(args)
-    if not args.projects:
-        raise RedmineError("MISSING_PROJECTS", "report dept 需要 --projects（逗号分隔）",
-                           exit_code=EXIT_USAGE)
-    projects = [p.strip() for p in args.projects.split(",") if p.strip()]
-    rows = []
-    for pid in projects:
-        try:
-            rows.append(_collect_project_health(client, pid, args.stale_days))
-        except RedmineError as e:
-            rows.append({"project": pid, "error": e.message})
-    total_open = sum(r.get("open", 0) for r in rows)
-    md_lines = [f"## 部门跨项目汇总（{len(projects)} 个项目）", ""]
-    md_lines.append("| 项目 | open | closed | 超期 | 未指派 | 无更新 | 平均进度 |")
-    md_lines.append("|---|---|---|---|---|---|---|")
-    for r in rows:
-        if "error" in r:
-            md_lines.append(f"| {r['project']} | 错误: {r['error'][:40]} | | | | | |")
-        else:
-            md_lines.append(f"| {r['project']} | {r['open']} | {r['closed']} | "
-                            f"{r['overdue']} | {r['unassigned']} | {r['stale']} | "
-                            f"{r['avg_progress']}% |")
-    md_lines.append(f"| **合计** | **{total_open}** | | | | | |")
-    emit(args, rows, meta_with_warnings({"total_open": total_open}, []),
-         md="\n".join(md_lines) if args.md else None)
-    return EXIT_OK
-
-
-def cmd_report_product(args) -> int:
-    """需求池：按状态矩阵汇总某项目（或全部）的 issue 分布。"""
-    client, cfg = make_client(args)
-    params = {"status_id": "*", "limit": 100}
-    if args.project:
-        params["project_id"] = args.project
-    if args.tracker:
-        params["tracker_id"] = args.tracker
-    t0 = time.time()
-    issues, meta = client.get_all("/issues.json", params)
-    audit_call(args, client, "GET", "/issues.json", params, t0=t0)
-    matrix: dict = {}
-    for i in issues:
-        st = output.pick(i, "status", "name") or "?"
-        tr = output.pick(i, "tracker", "name") or "?"
-        matrix.setdefault(tr, {}).setdefault(st, 0)
-        matrix[tr][st] += 1
-    all_statuses = sorted({s for tr in matrix.values() for s in tr})
-    rows = [[tr] + [matrix[tr].get(s, 0) for s in all_statuses] + [sum(matrix[tr].values())]
-            for tr in matrix]
-    md = None
-    if args.md:
-        lines = ["## 需求池矩阵（跟踪器 × 状态）", ""]
-        lines.append("| 跟踪器 | " + " | ".join(all_statuses) + " | 合计 |")
-        lines.append("|---|" + "---|" * (len(all_statuses) + 1))
-        lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
-        md = "\n".join(lines)
-    emit(args, {"matrix": matrix, "total": len(issues)},
-         meta_with_warnings(meta, []), md=md)
-    return EXIT_OK
-
-
-def cmd_report_dev(args) -> int:
-    """开发者视角：我的待办 + 今日到期 + 本周工时。"""
-    client, cfg = make_client(args)
-    t0 = time.time()
-    mine, meta = client.get_all("/issues.json",
-                                {"assigned_to_id": "me", "status_id": "open"})
-    audit_call(args, client, "GET", "/issues.json",
-               {"assigned_to_id": "me", "status_id": "open"}, t0=t0)
-    from datetime import datetime, timedelta
-    today = datetime.now().date()
-    week_ago = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
-    today_s = today.strftime("%Y-%m-%d")
-    due_today = [i for i in mine if i.get("due_date") == today_s]
-    overdue = [i for i in mine if i.get("due_date") and _safe_date(i["due_date"]) and
-               _safe_date(i["due_date"]) < today]
-    t0 = time.time()
-    entries, _m2 = client.get_all("/time_entries.json", {"user_id": "me", "from": week_ago})
-    audit_call(args, client, "GET", "/time_entries.json", {"user_id": "me"}, t0=t0)
-    week_hours = num.sum_hours([e.get("hours") for e in entries])
-    data = {"my_open": len(mine), "due_today": [i["id"] for i in due_today],
-            "overdue": [i["id"] for i in overdue],
-            "week_hours": week_hours,
-            "issues": [{"id": i["id"], "subject": i.get("subject"),
-                        "status": output.pick(i, "status", "name"),
-                        "due_date": i.get("due_date"),
-                        "tracker": output.pick(i, "tracker", "name")} for i in mine]}
-    md_lines = [f"## 我的看板", "",
-                f"- open 待办 **{len(mine)}** 条，今日到期 {len(due_today)}，超期 {len(overdue)}",
-                f"- 近 7 天报工 **{num.fmt_hours(week_hours)}h**（{len(entries)} 条记录）", ""]
-    md_lines.append("| # | 跟踪 | 状态 | 主题 | 到期 |")
-    md_lines.append("|---|---|---|---|---|")
-    md_lines += [f"| #{i['id']} | {i['tracker']} | {i['status']} | {i['subject'][:40]} | {i['due_date'] or '-'} |"
-                 for i in data["issues"][:30]]
-    emit(args, data, meta_with_warnings(meta, []), md="\n".join(md_lines) if args.md else None)
-    return EXIT_OK
-
-
-# ================================================================ digest（定时简报，只读幂等）
-
-def _digest_cache_path(kind: str) -> Path:
-    d = cfglib.ensure_dirs() / cfglib.CACHE_DIR
-    return d / f"digest-{kind}-{time.strftime('%Y-%m-%d')}.md"
-
-
-def cmd_digest(args) -> int:
-    from datetime import datetime, timedelta
-    kind = args.digest_type
-    cache = _digest_cache_path(kind)
-    if cache.exists() and not args.force:
-        md = cache.read_text(encoding="utf-8")
-        emit(args, {"cached": True, "cache_file": str(cache)},
-             md=md if args.md else None)
-        if args.md:
-            print(f"\n> 以上内容来自缓存（{cache.name}），--force 重新生成。", file=sys.stderr)
-        return EXIT_OK
-
-    client, cfg = make_client(args)
-    today = datetime.now().date()
-    yesterday = today - timedelta(days=1)
-    y_s, t_s = yesterday.isoformat(), today.isoformat()
-    projects = [p.strip() for p in (args.projects or "").split(",") if p.strip()]
-
-    lines: list[str] = []
-    meta_counts = {}
-    if kind == "daily":
-        lines.append(f"# Redmine 日报 {t_s}")
-        lines.append("")
-        mine, _ = client.get_all("/issues.json",
-                                 {"assigned_to_id": "me", "status_id": "open"})
-        updated, _ = client.get_all(
-            "/issues.json",
-            {"assigned_to_id": "me", "status_id": "*", "limit": 100,
-             "updated_on": f">={y_s}T00:00:00Z"})
-        due_today, _ = client.get_all(
-            "/issues.json", {"assigned_to_id": "me", "status_id": "open",
-                             "due_date": f"<={t_s}"})
-        hours_entries, _ = client.get_all("/time_entries.json",
-                                          {"user_id": "me", "from": y_s, "to": y_s})
-        h = num.sum_hours([e.get("hours") for e in hours_entries])
-        lines.append(f"## 我的状态")
-        lines.append(f"- open 待办 {len(mine)} 条；今日到期 {len(due_today)} 条")
-        lines.append(f"- 昨日报工 **{num.fmt_hours(h)}h**（{len(hours_entries)} 条）")
-        lines.append(f"- 昨日有动态 {len(updated)} 条")
-        lines.append("")
-        lines.append("## 今日到期 / 超期")
-        for i in due_today[:20]:
-            od = (_safe_date(i["due_date"]) and (_safe_date(i["due_date"]) < today))
-            tag = "（超期）" if od else ""
-            lines.append(f"- #{i['id']} [{output.pick(i,'status','name')}] {i['subject'][:50]} {tag}")
-        if not due_today:
-            lines.append("- 无")
-        meta_counts = {"mine": len(mine), "due_today": len(due_today),
-                       "hours_yesterday": h}
-    elif kind == "weekly":
-        week_start = today - timedelta(days=today.weekday())
-        lines.append(f"# Redmine 周报 {week_start.isoformat()} ~ {t_s}")
-        lines.append("")
-        closed, _ = client.get_all(
-            "/issues.json",
-            {"assigned_to_id": "me", "status_id": "closed",
-             "closed_on": f"><{week_start.isoformat()}|{t_s}"})
-        created, _ = client.get_all(
-            "/issues.json",
-            {"assigned_to_id": "me", "status_id": "*",
-             "created_on": f"><{week_start.isoformat()}|{t_s}"})
-        entries, _ = client.get_all("/time_entries.json",
-                                    {"user_id": "me", "from": week_start.isoformat(),
-                                     "to": t_s})
-        h = num.sum_hours([e.get("hours") for e in entries])
-        lines.append(f"- 本周关闭 {len(closed)} 条，新建 {len(created)} 条，报工 **{num.fmt_hours(h)}h**")
-        lines.append("")
-        lines.append("## 本周关闭")
-        lines += [f"- #{i['id']} {i['subject'][:60]}" for i in closed[:30]] or ["- 无"]
-        meta_counts = {"closed": len(closed), "created": len(created), "hours": h}
-        if not closed:
-            lines.append("- 无（若口径异常，可能是 Redmine 不支持 closed_on 过滤，见 references/redmine-6x-notes.md）")
-    elif kind == "overdue":
-        lines.append(f"# 超期预警 {t_s}")
-        lines.append("")
-        overdue, _ = client.get_all(
-            "/issues.json",
-            {"assigned_to_id": "me", "status_id": "open", "due_date": f"<{t_s}"})
-        by_assignee: dict = {}
-        for i in overdue:
-            who = output.pick(i, "assigned_to", "name") or "未指派"
-            days = (today - _safe_date(i["due_date"])).days if _safe_date(i["due_date"]) else 0
-            by_assignee.setdefault(who, []).append((i, days))
-        lines.append(f"- 超期 open 共 **{len(overdue)}** 条")
-        lines.append("")
-        for who, items in sorted(by_assignee.items(), key=lambda kv: -len(kv[1])):
-            lines.append(f"### {who}（{len(items)} 条）")
-            for i, days in items[:15]:
-                lines.append(f"- #{i['id']} {i['subject'][:50]} — 超期 {days} 天")
-            lines.append("")
-        meta_counts = {"overdue": len(overdue)}
-    else:
-        raise RedmineError("BAD_DIGEST_TYPE", f"--type 只支持 daily/weekly/overdue",
-                           exit_code=EXIT_USAGE)
-
-    md = "\n".join(lines)
-    if projects:
-        md += f"\n\n> 范围项目: {', '.join(projects)}\n"
-    if not args.md and False:
-        pass
-    # 写缓存
-    try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(md, encoding="utf-8")
-    except OSError as e:
-        output.warn(f"简报缓存写入失败（不影响输出）: {e}")
-    emit(args, {"type": kind, "date": t_s, "cached": False,
-                "stats": meta_counts, "cache_file": str(cache)},
-         md=md if args.md else None)
     return EXIT_OK
 
 
@@ -2612,7 +1351,7 @@ def _common_options(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     return p
 
 
-GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--confirm-batch", "--json",
+GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--json",
                "--compact", "--quiet", "--full", "--brief")
 GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout")
 
@@ -2639,21 +1378,23 @@ def _extract_globals(argv: list) -> tuple[dict, list]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="rmx", description="Redmine 套件 CLI")
-
+    """只保留基础操作：认证/证书、项目查询、问题查改建与流转、耗时查与记、meta、raw。"""
+    parser = argparse.ArgumentParser(
+        prog="rmx", description="Redmine 基础操作 CLI（认证与证书 / 项目 / 问题 / 耗时）")
     sub = parser.add_subparsers(dest="cmd")
 
-    # config
-    sub_parser = sub.add_parser("config")
-    psub = sub_parser.add_subparsers(dest="config_cmd")
+    # ---------------- config：认证 ----------------
+    sc = sub.add_parser("config", help="认证配置（地址 / API Key / CA / 客户端证书）")
+    psub = sc.add_subparsers(dest="config_cmd")
     p1 = psub.add_parser("init")
     p1.add_argument("--url")
     p1.add_argument("--api-key-stdin", action="store_true",
                     help="API Key 从 stdin 读（自动清洗混入的控制字符；echo <key> | rmx config init --api-key-stdin）")
-    p1.add_argument("--ca-bundle")
-    p1.add_argument("--no-verify-tls", action="store_true")
-    p1.add_argument("--client-cert", help="mTLS 客户端证书 PEM 路径（含私钥或配合 --client-key）")
-    p1.add_argument("--client-key", help="mTLS 客户端私钥 PEM 路径（证书已含私钥时可省略）")
+    p1.add_argument("--ca-bundle", help="自签/企业 CA 证书（PEM，可含证书链）")
+    p1.add_argument("--no-verify-tls", action="store_true",
+                    help="关闭 TLS 校验（不推荐，doctor 会标 fail）")
+    p1.add_argument("--client-cert", help="mTLS 客户端证书 PEM（含私钥或配合 --client-key）")
+    p1.add_argument("--client-key", help="mTLS 客户端私钥 PEM（证书已含私钥时可省略）")
     p1.add_argument("--client-cert-pass-stdin", action="store_true",
                     help="客户端证书密码从 stdin 读（加密私钥才需要）")
     p1.set_defaults(func=cmd_config_init)
@@ -2675,116 +1416,54 @@ def build_parser() -> argparse.ArgumentParser:
     vt.add_argument("--no-verify-tls", dest="verify_tls", action="store_false")
     pu.add_argument("--api-key-stdin", action="store_true",
                     help="新 Key 从 stdin 读（echo <key> | rmx config update --api-key-stdin）")
-    pu.add_argument("--client-cert", help="mTLS 客户端证书 PEM 路径（含私钥或配合 --client-key）")
-    pu.add_argument("--client-key", help="mTLS 客户端私钥 PEM 路径")
+    pu.add_argument("--client-cert", help="mTLS 客户端证书 PEM（含私钥或配合 --client-key）")
+    pu.add_argument("--client-key", help="mTLS 客户端私钥 PEM")
     pu.add_argument("--client-cert-clear", action="store_true", help="清除客户端证书配置")
     pu.add_argument("--client-cert-pass-stdin", action="store_true",
                     help="客户端证书密码从 stdin 读（空串表示清除已存密码）")
     pu.set_defaults(func=cmd_config_update)
 
-    # cert：客户端证书辅助（mTLS）
+    # ---------------- cert / mtls：证书 ----------------
     pc = sub.add_parser("cert", help="客户端证书辅助命令（mTLS）")
     pcsub = pc.add_subparsers(dest="cert_cmd")
     pf = pcsub.add_parser("from-p12",
-                          help="把 PKCS#12/pfx 转成 PEM（证书+私钥同文件，一次性步骤，内部调 openssl）")
+                          help="把 PKCS#12/pfx 转成 PEM（证书+私钥同文件，内部调 openssl）")
     pf.add_argument("p12", help="p12/pfx 文件路径")
     pf.add_argument("--out", help="输出 PEM 路径（默认 <配置目录>/certs/client.pem，绝不写入 skill 目录）")
-    pf.add_argument("--pass-stdin", action="store_true",
-                    help="p12 密码从 stdin 读（默认按空密码处理）")
+    pf.add_argument("--pass-stdin", action="store_true", help="p12 密码从 stdin 读")
     pf.add_argument("--legacy", action="store_true",
-                    help="强制使用 -legacy（一般无需指定，程序会自动识别 RC2/3DES 老算法）")
+                    help="强制 -legacy（一般无需指定，程序会自动识别 RC2/3DES 老算法）")
     pf.set_defaults(func=cmd_cert_from_p12)
 
-    pm = sub.add_parser("mtls", help="一步配置 mTLS 客户端证书（p12/pfx → PEM → 挂载 → 验证）")
+    pm = sub.add_parser("mtls", help="一步配置 mTLS 客户端证书（p12 → PEM → 挂载 → 验证）")
     pm.add_argument("p12", help="p12/pfx 文件路径")
     pm.add_argument("--out", help="输出 PEM 路径（默认 <配置目录>/certs/client.pem）")
     pm.add_argument("--pass-stdin", action="store_true", help="p12 密码从 stdin 读")
     pm.set_defaults(func=cmd_mtls_setup)
 
-    psu = sub.add_parser("setup")
+    # ---------------- setup / doctor / me ----------------
+    psu = sub.add_parser("setup", help="首次配置引导（非 TTY 时输出 agent 引导步骤）")
     psu.add_argument("--force", action="store_true", help="已配置时仍重新引导")
     psu.add_argument("--non-interactive", action="store_true", help="非交互模式，输出引导步骤")
     psu.set_defaults(func=cmd_setup)
-    sub.add_parser("doctor").set_defaults(func=cmd_doctor)
-    sub.add_parser("start", help="首用自检：配置+连通+偏好，并给出下一步").set_defaults(func=cmd_start)
-    pi = sub.add_parser("install", help="把 rmx 短命令装到用户目录（不改 PATH）")
-    pi.add_argument("--dir", help="安装目录（默认 ~/.local/bin，Windows 为 %LOCALAPPDATA%\\redmine-suite\\bin）")
-    pi.add_argument("--force", action="store_true", help="覆盖非本套件生成的同名文件")
-    pi.set_defaults(func=cmd_install_launcher)
-    sub.add_parser("me").set_defaults(func=cmd_me)
+    sub.add_parser("doctor", help="自检：配置/凭据/TLS/mTLS/认证/权限/版本").set_defaults(func=cmd_doctor)
+    sub.add_parser("me", help="我是谁（login/id/是否管理员）").set_defaults(func=cmd_me)
 
-    # prefs（个人偏好，不属于 skill 内容，存 ~/.redmine-suite/prefs.json）
-    p = sub.add_parser("prefs")
-    psub = p.add_subparsers(dest="prefs_cmd")
-    psub.add_parser("show").set_defaults(func=cmd_prefs_show)
-    ps = psub.add_parser("set")
-    ps.add_argument("--default-project", help="常用项目 id/identifier")
-    ps.add_argument("--time-activity", type=int, help="默认报工活动 id")
-    ps.add_argument("--set", nargs="*", metavar="k=v", dest="kv", help="其他常用默认值")
-    ps.set_defaults(func=cmd_prefs_set)
-    pa = psub.add_parser("alias")
-    pasub = pa.add_subparsers(dest="alias_cmd")
-    paa = pasub.add_parser("add"); paa.add_argument("name"); paa.add_argument("target")
-    paa.set_defaults(func=cmd_prefs_alias)
-    par = pasub.add_parser("remove"); par.add_argument("name")
-    par.set_defaults(func=cmd_prefs_alias)
-    pasub.add_parser("list").set_defaults(func=cmd_prefs_alias)
-    psc = psub.add_parser("shortcut")
-    scsub = psc.add_subparsers(dest="sc_cmd")
-    sca = scsub.add_parser("add"); sca.add_argument("name"); sca.add_argument("command")
-    sca.set_defaults(func=cmd_prefs_shortcut)
-    scr = scsub.add_parser("remove"); scr.add_argument("name")
-    scr.set_defaults(func=cmd_prefs_shortcut)
-    scsub.add_parser("list").set_defaults(func=cmd_prefs_shortcut)
-    psub.add_parser("refresh").set_defaults(func=cmd_prefs_refresh)
-    pclr = psub.add_parser("clear")
-    pclr.set_defaults(func=cmd_prefs_clear)
-    prn = psub.add_parser("run", help="执行保存的快捷指令（同顶层 run）")
-    prn.add_argument("name")
-    prn.add_argument("extra", nargs=argparse.REMAINDER, help="附加参数（前面加 -- 分隔）")
-    prn.set_defaults(func=cmd_prefs_run)
-    # 顶层 run：快捷指令直接入口
-    prn2 = sub.add_parser("run")
-    prn2.add_argument("name")
-    prn2.add_argument("extra", nargs=argparse.REMAINDER, help="附加参数（前面加 -- 分隔）")
-    prn2.set_defaults(func=cmd_prefs_run)
-
-    # project
-    p = sub.add_parser("project")
+    # ---------------- project：查询 ----------------
+    p = sub.add_parser("project", help="项目查询")
     psub = p.add_subparsers(dest="project_cmd")
     p1 = psub.add_parser("list")
     p1.add_argument("--status")
     p1.add_argument("--include")
+    p1.add_argument("--limit", type=int, help="只取前 N 条（默认拉全量）")
     p1.set_defaults(func=cmd_project_list)
     p2 = psub.add_parser("show")
-    p2.add_argument("id")
+    p2.add_argument("id", help="项目 id 或 identifier")
     p2.add_argument("--include")
     p2.set_defaults(func=cmd_project_show)
-    ppu = psub.add_parser("update", help="修改项目基本信息（需管理权限，dry-run 可预览）")
-    ppu.add_argument("id")
-    ppu.add_argument("--name")
-    ppu.add_argument("--desc", help="项目描述")
-    ppu.add_argument("--is-public", dest="is_public", action="store_true", default=None)
-    ppu.add_argument("--no-is-public", dest="is_public", action="store_false")
-    ppu.add_argument("--inherit-members", dest="inherit_members", action="store_true", default=None)
-    ppu.add_argument("--no-inherit-members", dest="inherit_members", action="store_false")
-    ppu.set_defaults(func=cmd_project_update)
-    p3 = psub.add_parser("members")
-    p3.add_argument("id")
-    p3.add_argument("--with-users", action="store_true")
-    p3.set_defaults(func=cmd_project_members)
-    p4 = psub.add_parser("versions")
-    p4.add_argument("id")
-    p4.add_argument("--status")
-    p4.set_defaults(func=cmd_project_versions)
-    p5 = psub.add_parser("load")
-    p5.add_argument("id")
-    p5.add_argument("--from", dest="from_date")
-    p5.add_argument("--to", dest="to_date")
-    p5.set_defaults(func=cmd_member_load)
 
-    # issue
-    p = sub.add_parser("issue")
+    # ---------------- issue：查 / 建 / 改 / 流转 ----------------
+    p = sub.add_parser("issue", help="问题查询与增改（写操作走 --dry-run → --yes）")
     psub = p.add_subparsers(dest="issue_cmd")
     p1 = psub.add_parser("list")
     p1.add_argument("--project")
@@ -2796,7 +1475,7 @@ def build_parser() -> argparse.ArgumentParser:
     p1.add_argument("--updated-since", help="YYYY-MM-DD 或 ISO 时间戳")
     p1.add_argument("--due-before")
     p1.add_argument("--fixed-version", dest="fixed_version",
-                    help="按版本收敛：fixed_version_id（数字）或 me/none")
+                    help="fixed_version_id（数字）或 me/none")
     p1.add_argument("--cf", action="append", help="自定义字段过滤: <字段id>=<值>")
     p1.add_argument("--sort")
     p1.add_argument("--include", help="列表仅支持 attachments,relations")
@@ -2816,107 +1495,36 @@ def build_parser() -> argparse.ArgumentParser:
     _add_issue_fields(p4, create=False)
     p4.add_argument("--clear-assignee", action="store_true")
     p4.set_defaults(func=cmd_issue_update)
-    p5 = psub.add_parser("transition")
+    p5 = psub.add_parser("transition", help="改状态（自动校验工作流 allowed_statuses）")
     p5.add_argument("id", type=int)
     p5.add_argument("--to", required=True, help="目标状态 id 或名称")
     p5.add_argument("--note")
     p5.set_defaults(func=cmd_issue_transition)
-    p6 = psub.add_parser("bulk-update")
-    p6.add_argument("--ids", required=True, help="逗号分隔的 issue id")
-    _add_issue_fields(p6, create=False)
-    p6.set_defaults(func=cmd_issue_bulk_update)
-    p7 = psub.add_parser("import")
-    p7.add_argument("--file", required=True, help="计划文件（Markdown：## 需求 + - 子任务）")
-    p7.add_argument("--project", required=True)
-    p7.add_argument("--tracker", type=int)
-    p7.add_argument("--priority", type=int)
-    p7.add_argument("--assignee", type=int)
-    p7.add_argument("--version", type=int)
-    p7.add_argument("--resume", action="store_true", help="续跑：跳过已建条目")
-    p7.set_defaults(func=cmd_issue_import)
-    p8 = psub.add_parser("tree")
-    p8.add_argument("--project")
-    p8.add_argument("--id", type=int)
-    p8.set_defaults(func=cmd_issue_tree)
-    p9 = psub.add_parser("subtask")
-    p9.add_argument("--parent", type=int, required=True)
-    p9.add_argument("--subject", required=True)
-    p9.add_argument("--project", type=int)
-    p9.add_argument("--tracker", type=int)
-    p9.add_argument("--assignee", type=int)
-    p9.add_argument("--desc")
-    p9.set_defaults(func=cmd_issue_subtask)
-    p10 = psub.add_parser("followup")
-    p10.add_argument("--project", required=True)
-    p10.add_argument("--stale-days", type=int, default=14)
-    p10.set_defaults(func=cmd_issue_followup)
 
-    # time
-    p = sub.add_parser("time")
+    # ---------------- time：查 / 记 ----------------
+    p = sub.add_parser("time", help="耗时查询与登记")
     psub = p.add_subparsers(dest="time_cmd")
     p1 = psub.add_parser("list")
     _add_time_filters(p1)
     p1.set_defaults(func=cmd_time_list)
-    p2 = psub.add_parser("summary")
-    _add_time_filters(p2)
-    p2.add_argument("--by", required=True, choices=["user", "project", "activity", "day"])
-    p2.set_defaults(func=cmd_time_summary)
-    p3 = psub.add_parser("log")
+    p3 = psub.add_parser("log", help="登记一条耗时（先 --dry-run 预览）")
     p3.add_argument("--issue", type=int)
     p3.add_argument("--project", type=int)
     p3.add_argument("--hours", type=float, required=True)
     p3.add_argument("--spent-on", dest="spent_on", help="YYYY-MM-DD，默认今天")
-    p3.add_argument("--activity", type=int, help="activity_id（无默认活动时必填）")
+    p3.add_argument("--activity", type=int, help="activity_id（无默认活动时必填，见 meta activities）")
     p3.add_argument("--comment", help="≤255 字符")
     p3.add_argument("--user", type=int, help="代他人报工（需相应权限）")
     p3.set_defaults(func=cmd_time_log)
-    ptu = psub.add_parser("update", help="修改单条耗时（先取原值对比，dry-run 可预览）")
-    ptu.add_argument("id", type=int)
-    ptu.add_argument("--hours", type=float)
-    ptu.add_argument("--spent-on", dest="spent_on", help="YYYY-MM-DD")
-    ptu.add_argument("--activity", type=int)
-    ptu.add_argument("--issue", type=int, help="改挂到其他 issue")
-    ptu.add_argument("--comment", help="≤255 字符")
-    ptu.add_argument("--user", type=int, help="改归属人（需相应权限）")
-    ptu.set_defaults(func=cmd_time_update)
-    p4 = psub.add_parser("activities")
-    p4.set_defaults(func=cmd_time_activities)
 
-    # report
-    p = sub.add_parser("report")
-    psub = p.add_subparsers(dest="report_cmd")
-    p1 = psub.add_parser("project")
-    p1.add_argument("--project", required=True)
-    p1.add_argument("--stale-days", type=int, default=14)
-    p1.set_defaults(func=cmd_report_project)
-    p2 = psub.add_parser("dept")
-    p2.add_argument("--projects", required=True, help="逗号分隔的项目 id/identifier")
-    p2.add_argument("--stale-days", type=int, default=14)
-    p2.set_defaults(func=cmd_report_dept)
-    p3 = psub.add_parser("product")
-    p3.add_argument("--project")
-    p3.add_argument("--tracker", type=int)
-    p3.set_defaults(func=cmd_report_product)
-    p4 = psub.add_parser("dev")
-    p4.set_defaults(func=cmd_report_dev)
-
-    # digest
-    p = sub.add_parser("digest")
-    psub = p.add_subparsers(dest="digest_cmd")
-    for kind in ("daily", "weekly", "overdue"):
-        pk = psub.add_parser(kind)
-        pk.add_argument("--projects", help="范围项目（逗号分隔，仅标注用）")
-        pk.add_argument("--force", action="store_true", help="忽略当日缓存重新生成")
-        pk.set_defaults(func=cmd_digest, digest_type=kind)
-
-    # meta
-    p = sub.add_parser("meta")
+    # ---------------- meta：枚举（建单/流转/报工要用到 id） ----------------
+    p = sub.add_parser("meta", help="状态/跟踪器/优先级/活动 枚举")
     psub = p.add_subparsers(dest="meta_cmd")
     for kind in ("statuses", "trackers", "priorities", "activities"):
         psub.add_parser(kind).set_defaults(func=cmd_meta)
 
-    # raw
-    p = sub.add_parser("raw")
+    # ---------------- raw：兜底 ----------------
+    p = sub.add_parser("raw", help="任意端点兜底（删除类操作只能用这里）")
     p.add_argument("--method", default="GET")
     p.add_argument("--path", required=True)
     p.add_argument("--param", action="append", help="query 参数: k=v（可多次）")
@@ -2933,6 +1541,7 @@ def _add_time_filters(p):
     p.add_argument("--from", dest="from_date", help="YYYY-MM-DD")
     p.add_argument("--to", dest="to_date", help="YYYY-MM-DD")
     p.add_argument("--spent-on", dest="spent_on", help="具体某天")
+    p.add_argument("--limit", type=int, help="只取前 N 条（默认按时段拉全量）")
 
 
 def _add_issue_fields(p, create: bool):
@@ -2971,7 +1580,6 @@ def main(argv=None) -> int:
         args.md = False
     args.dry_run = bool(g.get("--dry-run"))
     args.yes = bool(g.get("--yes"))
-    args.confirm_batch = bool(g.get("--confirm-batch"))
     args.compact = bool(g.get("--compact"))
     args.quiet = bool(g.get("--quiet"))
     args.full = bool(g.get("--full"))
@@ -2987,21 +1595,10 @@ def main(argv=None) -> int:
     args.rmx_cmd = args.cmd
     # 子命令名细化（config init 等）
     for attr in ("config_cmd", "project_cmd", "issue_cmd", "time_cmd",
-                 "report_cmd", "digest_cmd", "meta_cmd",
-                 "prefs_cmd", "alias_cmd", "sc_cmd", "cert_cmd"):
+                 "meta_cmd", "cert_cmd"):
         if getattr(args, attr, None):
             args.rmx_cmd = f"{args.cmd} {getattr(args, attr)}"
     try:
-        # 个人别名解析：--project / --projects 的非数字值经 prefs 解析（prefs 自身除外）
-        if getattr(args, "cmd", None) != "prefs":
-            proj = getattr(args, "project", None)
-            if proj is not None and not str(proj).strip().isdigit():
-                args.project = resolve_project(proj, args.profile)
-            projs = getattr(args, "projects", None)
-            if projs:
-                args.projects = ",".join(
-                    str(resolve_project(p.strip(), args.profile)) if not p.strip().isdigit() else p.strip()
-                    for p in projs.split(",") if p.strip())
         return args.func(args)
     except RedmineError as e:
         audit_call(args, None, "CMD", args.rmx_cmd, ok=False)

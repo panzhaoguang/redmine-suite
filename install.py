@@ -171,7 +171,7 @@ def do_install(src: Path, skills: Path, args) -> int:
     say(f"已安装 v{version} → {target}")
     if backup:
         say(f"旧版备份: {backup}")
-    say("下一步: 重启 Agent 会话 → rmx start 自检（未配置会给出 config init 的命令）")
+    say("下一步: 重启 Agent 会话 → rmx doctor 自检（未配置会给出 config init 的命令）")
     return 0
 
 

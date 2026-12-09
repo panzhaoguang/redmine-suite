@@ -1,73 +1,50 @@
 # 命令配方（cli-recipes）
 
-`RMX` = redmine-suite 目录下的 `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`；装过 `RMX install` 后就是 `rmx`）。单条查/改见 SKILL.md 速查表，此处只列参数细节与组合用法。
+`RMX` = redmine-suite 目录下的 `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。单条查/改见 SKILL.md 速查表，此处只列参数细节与组合用法。
+
+本文档由 AI 重构生成，随 2.0.0 核心化改造同步，需人工复核。
 
 ## 查询
 
 ```bash
-RMX me                                          # 我是谁、是否管理员
-RMX project members 1 --md                      # 成员+角色（非管理员自动降级到 memberships）
-RMX meta statuses --md                          # 状态/跟踪器/优先级/活动 枚举
+RMX me                                          # 身份摘要（--full 看整包，api_key 仍脱敏）
+RMX project list --md                           # 项目全量（--limit N 只取前 N 条）
+RMX project show 1 --include trackers --md      # id 或 identifier 均可
 RMX issue list --project 1 --status "*" --updated-since 2026-11-01 --limit 50
-RMX issue list --project 1 --all                # 自动翻页全量（100/页）
+RMX issue list --project 1 --all                # 自动翻页全量
 RMX issue list --assigned me --compact --fields id,subject,status,assigned_to
-RMX issue show 123 --include journals,children --brief
+RMX issue show 123 --include journals,children  # 详情（--brief 摘要 / --full 原文）
 RMX time list --project 1 --from 2026-11-01 --to 2026-11-30 --md
-RMX time summary --project 1 --by user --md     # --by day / project / user
-RMX project versions 1 --md
+RMX meta statuses                               # statuses/trackers/priorities/activities
 ```
 
-## 写入
+## 写入（先 dry-run，再加 --yes）
 
 ```bash
-RMX issue update 123 --status "进行中" --note "备注" --assignee 10 --priority 3 --due 2026-12-31 --progress 60
-RMX issue create --project 1 --subject "现货申报模块" --desc-file prd.md --yes
-echo "长描述…" | RMX issue create --project 1 --subject "x" --desc-stdin --yes
-RMX issue import --file plan.md --project 1 --yes --confirm-batch   # 父需求+子任务
-RMX issue import --file plan.md --project 1 --resume                # 中断续跑
-RMX issue bulk-update --ids 101,102,103 --assignee 10 --yes --confirm-batch
+RMX issue create --project 1 --subject "标题" --tracker 1 --dry-run
+RMX issue create --project 1 --subject "标题" --tracker 1 --desc-file prd.md --yes
+echo "长描述…" | RMX issue create --project 1 --subject "x" --tracker 1 --desc-stdin --yes
+RMX issue update 123 --assignee 10 --priority 3 --due 2026-12-31 --progress 60 --note "备注" --yes
+RMX issue transition 123 --to "已解决" --yes      # --to 接状态 id 或名称，受工作流限制
 RMX time log --issue 123 --hours 1.5 --comment "联调" --activity 9 --yes
-```
-
-## 分析与报表
-
-```bash
-RMX issue tree --project 1 --md                 # WBS 树 + 进度（done_ratio 与加权进度并列）
-RMX issue tree --id 100 --md                    # 单棵子树
-RMX issue followup --project 1 --md             # 超期/无更新/未指派/子任务全完父未关
-RMX project load 1 --md                         # 成员负载
-RMX report project --project 1 --md
-RMX report dept --projects 1,2,3 --md
-RMX report product --project 1 --md
-RMX digest daily --md                           # 另: weekly / overdue --force
+RMX time log --project 1 --hours 2 --spent-on 2026-12-08 --yes   # --issue 与 --project 二选一
 ```
 
 ## 配置、证书与排障
 
 ```bash
-RMX setup                                       # 首次引导，非 TTY 输出 agent 协议
+RMX setup                                       # 已配置回 already_configured；--force 重新引导
 echo <KEY> | RMX config init --url https://redmine.corp.cn --ca-bundle ca.pem --api-key-stdin
-RMX config update --url https://新地址            # 单项变更；交互式则逐项问答
-RMX config show --show-source
-RMX config test
-RMX doctor
-RMX install --dry-run                           # 预览把 rmx 短命令装到哪；--yes 执行，--dir 指定目录
-RMX cert from-p12 user.p12 --yes                # 手动转 PEM（mtls 已含此步）
-RMX mtls user.p12 --yes
+RMX config update --url https://新地址            # 单项变更；Key 用 --api-key-stdin
+echo <KEY> | RMX config update --api-key-stdin   # 只换 Key
+RMX config show --show-source                   # 证据来源；Key 只显末 4 位
+RMX config test                                 # 连通 + 认证
+RMX config profiles                             # 多 profile 列表（--profile 指定）
+RMX doctor                                      # 配置/凭据/TLS/mTLS/认证/权限/版本
+RMX cert from-p12 user.p12 --pass-stdin         # 手动转 PEM
+RMX mtls user.p12 --pass-stdin --yes            # 一步：转 PEM + 挂载 + 验证
 RMX raw --method GET --path /issues.json --param project_id=1 --param status_id=open
 echo '{"issue":{"subject":"改标题"}}' | RMX raw --method PUT --path /issues/123.json --body-stdin --dry-run
-```
-
-## 偏好与多实例
-
-```bash
-RMX prefs show                                  # 看/改常用项目、别名、快捷指令时才需要（别名解析自动生效）
-RMX prefs refresh                               # 项目列表缓存（>7 天 stale 会提示）
-RMX prefs set --default-project 1 --time-activity 9
-RMX prefs alias add DR平台 1                     # 之后 --project DR平台 可用
-RMX prefs shortcut add 今日待办 "issue list --assigned me --status open"
-RMX run 今日待办 [-- 附加参数]
-RMX --profile prod project list                 # 多 profile
 ```
 
 ## 写操作门禁语义
@@ -77,5 +54,5 @@ RMX --profile prod project list                 # 多 profile
 | `--dry-run` | 打印 method/path/payload（update 附当前值对比），不执行，exit 0 |
 | TTY 无 `--yes` | 打印摘要，等 stdin 输入 `yes` |
 | 非 TTY 无 `--yes` | exit 10 `CONFIRM_REQUIRED` |
-| 批量 >5 条 | 还需 `--confirm-batch`，否则 exit 10 |
 | 删除 | 只能 `raw --method DELETE`（同样过门禁） |
+| 422 校验错 | exit 6，`error.errors` 原样透传 |

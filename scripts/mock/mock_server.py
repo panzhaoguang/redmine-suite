@@ -172,7 +172,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/users/current.json":
             self._send(200, {"user": {
                 "id": 10, "login": "panzh", "firstname": "盘", "lastname": "ZH",
-                "admin": False, "created_on": "2026-01-01T00:00:00Z",
+                "admin": False, "api_key": "0123456789abcdef0123456789abcdef01234567",
+                "created_on": "2026-01-01T00:00:00Z",
                 "memberships": [{"id": 1, "project": {"id": 1, "name": "VPP DR 平台"},
                                  "roles": [{"id": 4, "name": "Developer"}]}]}})
         elif path == "/users.json":
@@ -226,8 +227,10 @@ class Handler(BaseHTTPRequestHandler):
             entries = make_time_entries()
             if q.get("user_id") == "me" or q.get("user_id") == "10":
                 entries = [e for e in entries if e["user"]["id"] == 10]
-            self._send(200, {"time_entries": entries, "total_count": len(entries),
-                             "offset": 0, "limit": limit})
+            total = len(entries)
+            entries = entries[offset:offset + limit]
+            self._send(200, {"time_entries": entries, "total_count": total,
+                             "offset": offset, "limit": limit})
         elif path == "/projects/1/memberships.json":
             self._send(200, {"memberships": MEMBERSHIPS, "total_count": len(MEMBERSHIPS),
                              "offset": 0, "limit": limit})
@@ -281,6 +284,19 @@ class Handler(BaseHTTPRequestHandler):
             new_issue["parent"] = ({"id": issue["parent_issue_id"]}
                                    if issue.get("parent_issue_id") else None)
             self._send(201, {"issue": new_issue})
+        elif parts.path == "/time_entries.json":
+            te = body.get("time_entry", {})
+            if not te.get("hours"):
+                self._send(422, {"errors": ["Hours cannot be blank"]})
+                return
+            n = bump_state("time_entries_created")
+            self._send(201, {"time_entry": {
+                "id": 7000 + n, "hours": te["hours"],
+                "spent_on": te.get("spent_on") or "2026-12-09",
+                "comments": te.get("comments"), "activity": {"id": 9, "name": "开发"},
+                "user": {"id": 10, "name": "盘 ZH"},
+                "project": {"id": te.get("project_id") or 1, "name": "VPP DR 平台"},
+                "issue": {"id": te["issue_id"]} if te.get("issue_id") else None}})
         else:
             self._send(404, {"errors": [f"{parts.path} not found"]})
 

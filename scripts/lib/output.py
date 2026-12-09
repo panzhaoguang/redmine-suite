@@ -33,6 +33,29 @@ def _mask_key_value(key_hint: str | None):
     return None
 
 
+_SENSITIVE_KEYS = {"api_key", "password", "passwd", "token", "secret",
+                   "client_cert_password", "api_token", "access_token"}
+
+
+def redact(obj):
+    """递归脱敏：把 api_key / password / token 一类的值替换成 ***。
+
+    Redmine 的 /users/current.json 在管理员身份下会回传 api_key 明文，
+    raw 端点也可能带出凭据，所以这一层必须在所有输出前无条件执行。
+    """
+    if isinstance(obj, list):
+        return [redact(x) for x in obj]
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            masked = (isinstance(k, str) and k.lower() in _SENSITIVE_KEYS
+                      and v not in (None, "", "-")
+                      and not (isinstance(v, str) and v.startswith("***")))
+            out[k] = "***" if masked else redact(v)
+        return out
+    return obj
+
+
 def emit_ok(data, meta: dict | None = None, md: str | None = None,
             to_stderr: bool = False, compact: bool = False,
             quiet: bool = False) -> None:
@@ -40,10 +63,12 @@ def emit_ok(data, meta: dict | None = None, md: str | None = None,
 
     compact=True 输出单行紧凑 JSON（省 token）；quiet=True 省略 meta，
     但 meta.warnings（权限降级/口径提示）任何时候都不能被静默，始终保留。
+    输出前统一做凭据脱敏，任何路径都不会把 API Key 打到 stdout。
     """
     if md is not None:
         print(md)
         return
+    data = redact(data)
     payload = {"ok": True, "data": data}
     if quiet:
         warnings = (meta or {}).get("warnings") or []
