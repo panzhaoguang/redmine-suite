@@ -906,6 +906,108 @@ def cmd_project_show(args) -> int:
     return EXIT_OK
 
 
+def cmd_project_update(args) -> int:
+    """修改项目基本信息（PUT /projects/:id.json）。需要管理权限，无权限时报错并提示。"""
+    te: dict = {}
+    if args.name:
+        te["name"] = args.name
+    if args.desc is not None:
+        te["description"] = args.desc
+    if args.is_public is not None:
+        te["is_public"] = args.is_public
+    if args.inherit_members is not None:
+        te["inherit_members"] = args.inherit_members
+    if not te:
+        raise RedmineError("NOTHING_TO_UPDATE",
+                           "未指定任何要修改的字段（--name/--desc/--is-public/--inherit-members）",
+                           exit_code=EXIT_USAGE)
+    client, cfg = make_client(args)
+    # 先取原值做预览（404/无权限在这里暴露）
+    t0 = time.time()
+    cur = client.get(f"/projects/{args.id}.json")
+    audit_call(args, client, "GET", f"/projects/{args.id}.json", t0=t0)
+    cur_p = (cur or {}).get("project", {})
+
+    path = f"/projects/{args.id}.json"
+    payload = {"project": te}
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "PUT", "path": path,
+                   "current": {k: cur_p.get(k) for k in ("name", "description", "is_public")},
+                   "payload": payload})
+        audit_call(args, client, "PUT", path, ok=True, dry_run=True)
+        return EXIT_OK
+    changes = "; ".join(f"{k}: {cur_p.get(k)!r} → {v!r}" for k, v in te.items())
+    confirm_or_exit(args, f"修改项目 #{args.id}（{changes}）")
+    t0 = time.time()
+    client.request("PUT", path, body=payload)
+    audit_call(args, client, "PUT", path, t0=t0)
+    emit(args, {"id": args.id, "updated": te})
+    return EXIT_OK
+
+def cmd_project_members(args) -> int:
+    client, cfg = make_client(args)
+    warnings = []
+    t0 = time.time()
+    members, meta = client.get_all(f"/projects/{args.id}/memberships.json")
+    audit_call(args, client, "GET", f"/projects/{args.id}/memberships.json", t0=t0)
+    out_rows = []
+    for m in members:
+        # roles 里同名角色可能因继承重复出现，按出现顺序去重
+        roles = list(dict.fromkeys(r.get("name") for r in m.get("roles", [])))
+        user = m.get("user") or m.get("group") or {}
+        out_rows.append({
+            "membership_id": m.get("id"),
+            "user_id": user.get("id"),
+            "name": user.get("name") or f"#{user.get('id')}",
+            "type": "group" if m.get("group") else "user",
+            "roles": roles,
+            "inherited": [r.get("name") for r in m.get("roles", []) if r.get("inherited")],
+        })
+    # 需要更多用户属性时才试 /users.json（大概率 403）
+    if args.with_users:
+        try:
+            client.get("/users.json", {"limit": 1})
+            warnings.append("/users.json 可访问（管理员）")
+        except RedmineError:
+            warnings.append("/users.json 不可访问（非管理员），成员信息来自 memberships.json 降级")
+    emit(args, out_rows, meta_with_warnings(meta, warnings),
+         md=output.md_table(["membership", "user", "姓名", "类型", "角色"],
+                            [[r["membership_id"], r["user_id"], r["name"], r["type"],
+                              ",".join(r["roles"])] for r in out_rows], "项目成员") if args.md else None)
+    return EXIT_OK
+
+def cmd_project_versions(args) -> int:
+    client, cfg = make_client(args)
+    params = {}
+    if args.status:
+        params["status"] = args.status
+    t0 = time.time()
+    data = client.get(f"/projects/{args.id}/versions.json", params)
+    audit_call(args, client, "GET", f"/projects/{args.id}/versions.json", params, t0=t0)
+    versions = (data or {}).get("versions", [])
+    rows = []
+    for v in versions:
+        est = num.parse_hours(v.get("estimated_hours"))
+        spent = num.parse_hours(v.get("spent_hours"))
+        rows.append({
+            "id": v.get("id"), "name": v.get("name"), "status": v.get("status"),
+            "due_date": v.get("due_date"), "sharing": v.get("sharing"),
+            "estimated_hours": est, "spent_hours": spent,
+            "description": v.get("description"),
+        })
+    emit(args, rows,
+         md=output.md_table(["ID", "版本", "状态", "到期", "预估", "已用"],
+                            [[r["id"], r["name"], r["status"], r["due_date"],
+                              num.fmt_hours(r["estimated_hours"]),
+                              num.fmt_hours(r["spent_hours"])] for r in rows], "版本/里程碑") if args.md else None)
+    return EXIT_OK
+
+
+# ================================================================ issue
+
+ISSUE_LIST_FILTERS = ("tracker_id", "priority_id", "status_id", "assigned_to_id",
+                       "parent_id", "project_id", "subproject_id", "author_id")
+
 # ================================================================ issue
 
 ISSUE_LIST_FILTERS = ("tracker_id", "priority_id", "status_id", "assigned_to_id",
@@ -1178,6 +1280,46 @@ def cmd_issue_transition(args) -> int:
     return EXIT_OK
 
 
+def cmd_issue_subtask(args) -> int:
+    client, cfg = make_client(args)
+    if not args.parent:
+        raise RedmineError("MISSING_PARENT", "issue subtask 需要 --parent", exit_code=EXIT_USAGE)
+    if not args.subject:
+        raise RedmineError("MISSING_SUBJECT", "issue subtask 需要 --subject", exit_code=EXIT_USAGE)
+    project_id = args.project
+    if not project_id:
+        # 未指定项目时继承父任务的项目（服务端必填 project_id）
+        t0 = time.time()
+        parent = client.get(f"/issues/{args.parent}.json") or {}
+        audit_call(args, client, "GET", f"/issues/{args.parent}.json", t0=t0)
+        parent_issue = parent.get("issue") or {}
+        project_id = (parent_issue.get("project") or {}).get("id")
+        if not project_id:
+            raise RedmineError("PROJECT_REQUIRED",
+                               "无法从父任务推断项目，请显式传 --project",
+                               exit_code=EXIT_USAGE)
+    payload = {"issue": {"project_id": project_id, "subject": args.subject,
+                         "parent_issue_id": args.parent}}
+    if args.tracker:
+        payload["issue"]["tracker_id"] = args.tracker
+    if args.assignee:
+        payload["issue"]["assigned_to_id"] = args.assignee
+    if args.desc:
+        payload["issue"]["description"] = args.desc
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "POST", "path": "/issues.json",
+                    "payload": payload})
+        audit_call(args, client, "POST", "/issues.json", ok=True, dry_run=True)
+        return EXIT_OK
+    confirm_or_exit(args, f"为 #{args.parent} 创建子任务「{args.subject}」")
+    t0 = time.time()
+    data = client.request("POST", "/issues.json", body=payload)
+    audit_call(args, client, "POST", "/issues.json", t0=t0)
+    created = (data or {}).get("issue", {})
+    emit(args, {"id": created.get("id"), "parent": args.parent,
+                "subject": created.get("subject")})
+    return EXIT_OK
+
 # ================================================================ time
 
 def _time_params(args) -> dict:
@@ -1264,6 +1406,53 @@ def cmd_time_log(args) -> int:
                 "spent_on": created.get("spent_on")})
     return EXIT_OK
 
+
+def cmd_time_update(args) -> int:
+    """修改单条耗时（PUT /time_entries/:id.json）。只改传入的字段，先 GET 原值做对比预览。"""
+    client, cfg = make_client(args)
+    # 先取原值（无权限/不存在会在这里报错）
+    t0 = time.time()
+    cur = client.get(f"/time_entries/{args.id}.json")
+    audit_call(args, client, "GET", f"/time_entries/{args.id}.json", t0=t0)
+    cur_te = (cur or {}).get("time_entry", {})
+
+    te: dict = {}
+    if args.hours is not None:
+        te["hours"] = float(args.hours)
+    if args.spent_on:
+        te["spent_on"] = args.spent_on
+    if args.activity:
+        te["activity_id"] = args.activity
+    if args.issue:
+        te["issue_id"] = args.issue
+    if args.comment is not None:
+        if len(args.comment) > 255:
+            raise RedmineError("COMMENT_TOO_LONG", "comments 上限 255 字符",
+                               exit_code=EXIT_USAGE)
+        te["comments"] = args.comment
+    if args.user:
+        te["user_id"] = args.user
+    if not te:
+        raise RedmineError("NOTHING_TO_UPDATE",
+                           "未指定任何要修改的字段（--hours/--spent-on/--activity/--issue/--comment/--user）",
+                           exit_code=EXIT_USAGE)
+
+    path = f"/time_entries/{args.id}.json"
+    payload = {"time_entry": te}
+    if args.dry_run:
+        emit(args, {"dry_run": True, "method": "PUT", "path": path,
+                   "current": {"hours": cur_te.get("hours"), "spent_on": cur_te.get("spent_on"),
+                               "comments": cur_te.get("comments")},
+                   "payload": payload})
+        audit_call(args, client, "PUT", path, ok=True, dry_run=True)
+        return EXIT_OK
+    changes = "; ".join(f"{k}: {cur_te.get(k)} → {v}" for k, v in te.items())
+    confirm_or_exit(args, f"修改耗时 #{args.id}（{changes}）")
+    t0 = time.time()
+    client.request("PUT", path, body=payload)
+    audit_call(args, client, "PUT", path, t0=t0)
+    emit(args, {"id": args.id, "updated": te})
+    return EXIT_OK
 
 # ================================================================ meta
 
@@ -1378,7 +1567,8 @@ def _extract_globals(argv: list) -> tuple[dict, list]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """只保留基础操作：认证/证书、项目查询、问题查改建与流转、耗时查与记、meta、raw。"""
+    """基础操作：认证/证书、项目查询与基本信息修改、成员/版本、问题查改建流转与子任务、
+    耗时查记改、meta、raw。"""
     parser = argparse.ArgumentParser(
         prog="rmx", description="Redmine 基础操作 CLI（认证与证书 / 项目 / 问题 / 耗时）")
     sub = parser.add_subparsers(dest="cmd")
@@ -1450,7 +1640,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("me", help="我是谁（login/id/是否管理员）").set_defaults(func=cmd_me)
 
     # ---------------- project：查询 ----------------
-    p = sub.add_parser("project", help="项目查询")
+    p = sub.add_parser("project", help="项目查询与基本信息/成员/版本")
     psub = p.add_subparsers(dest="project_cmd")
     p1 = psub.add_parser("list")
     p1.add_argument("--status")
@@ -1461,6 +1651,23 @@ def build_parser() -> argparse.ArgumentParser:
     p2.add_argument("id", help="项目 id 或 identifier")
     p2.add_argument("--include")
     p2.set_defaults(func=cmd_project_show)
+    ppu = psub.add_parser("update", help="修改项目基本信息（PUT /projects/:id.json，需管理权限）")
+    ppu.add_argument("id", help="项目 id")
+    ppu.add_argument("--name")
+    ppu.add_argument("--desc", help="项目描述")
+    ppu.add_argument("--is-public", dest="is_public", action="store_true", default=None)
+    ppu.add_argument("--no-is-public", dest="is_public", action="store_false")
+    ppu.add_argument("--inherit-members", dest="inherit_members", action="store_true", default=None)
+    ppu.add_argument("--no-inherit-members", dest="inherit_members", action="store_false")
+    ppu.set_defaults(func=cmd_project_update)
+    p3 = psub.add_parser("members", help="项目成员与角色（GET /projects/:id/memberships.json）")
+    p3.add_argument("id", help="项目 id")
+    p3.add_argument("--with-users", action="store_true", help="额外探测 /users.json 是否可访问")
+    p3.set_defaults(func=cmd_project_members)
+    p4 = psub.add_parser("versions", help="版本/里程碑列表（GET /projects/:id/versions.json）")
+    p4.add_argument("id", help="项目 id")
+    p4.add_argument("--status", help="open/locked/closed/*")
+    p4.set_defaults(func=cmd_project_versions)
 
     # ---------------- issue：查 / 建 / 改 / 流转 ----------------
     p = sub.add_parser("issue", help="问题查询与增改（写操作走 --dry-run → --yes）")
@@ -1500,6 +1707,14 @@ def build_parser() -> argparse.ArgumentParser:
     p5.add_argument("--to", required=True, help="目标状态 id 或名称")
     p5.add_argument("--note")
     p5.set_defaults(func=cmd_issue_transition)
+    p6 = psub.add_parser("subtask", help="建子任务（parent_issue_id，POST /issues.json）")
+    p6.add_argument("--parent", type=int, required=True)
+    p6.add_argument("--subject", required=True)
+    p6.add_argument("--project", type=int, help="默认继承父任务项目")
+    p6.add_argument("--tracker", type=int)
+    p6.add_argument("--assignee", type=int)
+    p6.add_argument("--desc")
+    p6.set_defaults(func=cmd_issue_subtask)
 
     # ---------------- time：查 / 记 ----------------
     p = sub.add_parser("time", help="耗时查询与登记")
@@ -1516,6 +1731,15 @@ def build_parser() -> argparse.ArgumentParser:
     p3.add_argument("--comment", help="≤255 字符")
     p3.add_argument("--user", type=int, help="代他人报工（需相应权限）")
     p3.set_defaults(func=cmd_time_log)
+    p4 = psub.add_parser("update", help="修改单条耗时（PUT /time_entries/:id.json，先取原值对比）")
+    p4.add_argument("id", type=int)
+    p4.add_argument("--hours", type=float)
+    p4.add_argument("--spent-on", dest="spent_on", help="YYYY-MM-DD")
+    p4.add_argument("--activity", type=int)
+    p4.add_argument("--issue", type=int, help="改挂到其他 issue")
+    p4.add_argument("--comment", help="≤255 字符")
+    p4.add_argument("--user", type=int, help="改归属人（需相应权限）")
+    p4.set_defaults(func=cmd_time_update)
 
     # ---------------- meta：枚举（建单/流转/报工要用到 id） ----------------
     p = sub.add_parser("meta", help="状态/跟踪器/优先级/活动 枚举")

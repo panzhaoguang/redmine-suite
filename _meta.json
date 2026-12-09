@@ -1,6 +1,6 @@
 {
   "slug": "redmine-suite",
-  "version": "2.0.0",
-  "description": "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS）、项目查询、问题查改建与流转、耗时查与记，纯 Python 标准库，凭据走系统保险箱",
+  "version": "2.1.0",
+  "description": "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS）、项目查询/改基本信息/成员/版本、问题查改建与流转/子任务、耗时查记改，纯 Python 标准库，凭据走系统保险箱",
   "createdAt": 1763300000000
 }

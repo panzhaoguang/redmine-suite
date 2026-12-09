@@ -38,12 +38,21 @@
 - **没有聚合端点**，汇总必须客户端做
 - 创建 `POST`：`hours`（**数字**，如 `1.5`）+ `issue_id` 或 `project_id` 二选一；`activity_id` 无默认活动时必填；`comments` ≤255；`user_id` 可代他人报工（需权限）
 - `hours` 读取兼容：`0.25`（float）、`"1.5"`（str）、`"8/1"`（6.0.0/6.0.1 Rational 分数串）——`lib/num.py::parse_hours` 统一处理
-- 本套件只做查询与登记（`time list` / `time log`），不提供修改端点
+- 修改 `PUT /time_entries/:id.json`：字段同创建（均可选，只改传入项）；CLI 对应 `time update`，先 GET 原值做对比预览
 
 ## /projects.json
 
 - `include`: `trackers, issue_categories, enabled_modules, time_entry_activities, issue_custom_fields`
 - ⚠️ 6.0.0/6.0.1 忽略 `offset`/`limit` 一次返回全部（6.0.2 修复）——翻页终止必须判空页
+- 修改 `PUT /projects/:id.json`：`name`/`description`/`is_public`/`inherit_members`（需管理权限）；CLI 对应 `project update`
+
+## 成员 / 版本
+
+| 端点 | 说明 |
+|---|---|
+| `GET /projects/:id/memberships.json` | 项目成员与角色，项目成员即可读（普通账号的主要降级路径） |
+| `GET /projects/:id/versions.json` | 版本/里程碑，`status=open\|locked\|closed\|*`，非分页风格 |
+| 版本字段 | `name, status, sharing, due_date, description, estimated_hours, spent_hours` |
 
 ## /users/current.json
 

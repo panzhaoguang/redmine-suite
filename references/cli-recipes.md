@@ -10,6 +10,8 @@
 RMX me                                          # 身份摘要（--full 看整包，api_key 仍脱敏）
 RMX project list --md                           # 项目全量（--limit N 只取前 N 条）
 RMX project show 1 --include trackers --md      # id 或 identifier 均可
+RMX project members 1 --md                      # 成员与角色（memberships，非管理员可用）
+RMX project versions 1 --md                     # 版本/里程碑（--status open|locked|closed|*）
 RMX issue list --project 1 --status "*" --updated-since 2026-11-01 --limit 50
 RMX issue list --project 1 --all                # 自动翻页全量
 RMX issue list --assigned me --compact --fields id,subject,status,assigned_to
@@ -26,8 +28,18 @@ RMX issue create --project 1 --subject "标题" --tracker 1 --desc-file prd.md -
 echo "长描述…" | RMX issue create --project 1 --subject "x" --tracker 1 --desc-stdin --yes
 RMX issue update 123 --assignee 10 --priority 3 --due 2026-12-31 --progress 60 --note "备注" --yes
 RMX issue transition 123 --to "已解决" --yes      # --to 接状态 id 或名称，受工作流限制
+RMX issue subtask --parent 123 --subject "子任务" --tracker 6 --yes   # 不传 --project 时继承父任务项目
 RMX time log --issue 123 --hours 1.5 --comment "联调" --activity 9 --yes
 RMX time log --project 1 --hours 2 --spent-on 2026-12-08 --yes   # --issue 与 --project 二选一
+RMX time update 54298 --hours 4 --comment "联调" --yes             # 先 GET 原值做对比预览
+```
+
+## 项目基本信息修改（需管理权限）
+
+```bash
+RMX project update 1 --name "新名" --desc "新描述" --dry-run     # 先预览 current → payload
+RMX project update 1 --no-is-public --yes                        # 转私有
+RMX project update 1 --inherit-members --yes                     # 继承父项目成员
 ```
 
 ## 配置、证书与排障

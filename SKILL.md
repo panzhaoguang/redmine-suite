@@ -1,9 +1,9 @@
 ---
 name: redmine-suite
-description: "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询、问题(issue)查询/新建/修改/状态流转、耗时查询与报工。用于任何 Redmine 读写。"
+description: "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题(issue)查询/新建/修改/状态流转/子任务、耗时查记改。用于任何 Redmine 读写。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -16,17 +16,18 @@ metadata:
 
 用纯 Python 标准库直接调 Redmine 6.x REST API，零第三方依赖。下文 `RMX` = 本技能目录下的 `scripts/rmx`（Windows 用 `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。
 
-本版本只保留**基础操作**：认证与证书、项目查询、问题查改建与流转、耗时查与记、枚举、raw 兜底。报表、日报周报、批量录入、成员负载、常用项目偏好等能力已移除。
+本版本保留**基础操作**及全部有原生 REST 端点的操作：认证与证书、项目查询/改基本信息/成员/版本、问题查改建、状态流转、子任务、耗时查记改、枚举、raw 兜底。纯客户端聚合类（报表、日报周报、批量录入、任务树、负载、耗时汇总、常用项目偏好）不包含。
 
 ## 0. 意图直达
 
 | 用户想要 | 直接执行 |
 |---|---|
 | 看项目 | `RMX project list --md` · `RMX project show 1 --md` |
+| 改项目 / 成员 / 版本 | `RMX project update 1 --name 新名 --yes` · `RMX project members 1 --md` · `RMX project versions 1 --md` |
 | 查问题 | `RMX issue list --project 1 --status open --md` · `RMX issue show 123 --md` |
 | 改问题 / 改状态 | `RMX issue update 123 --assignee 5 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
-| 建问题 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` |
-| 查 / 记耗时 | `RMX time list --issue 123 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` |
+| 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
+| 查 / 记 / 改耗时 | `RMX time list --issue 123 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
 | 其他端点兜底 | `RMX raw --path /issue_statuses.json` |

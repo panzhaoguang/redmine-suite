@@ -195,6 +195,32 @@ class TestProject(unittest.TestCase):
         out = parse_out(run_rmx(["project", "show", "1", "--json"], env_extra=online()))
         self.assertEqual(out["data"]["id"], 1)
 
+    def test_members(self):
+        out = parse_out(run_rmx(["project", "members", "1", "--json"], env_extra=online()))
+        self.assertTrue(out["data"])
+        self.assertIn("roles", out["data"][0])
+
+    def test_versions(self):
+        out = parse_out(run_rmx(["project", "versions", "1", "--json"], env_extra=online()))
+        self.assertTrue(out["data"])
+        self.assertIn("spent_hours", out["data"][0])
+
+    def test_update_dry_run(self):
+        out = parse_out(run_rmx(["project", "update", "1", "--name", "新名", "--dry-run",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["project"]["name"], "新名")
+        self.assertIn("current", out["data"])
+
+    def test_update_requires_change(self):
+        p = run_rmx(["project", "update", "1", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "NOTHING_TO_UPDATE")
+
+    def test_update_ok(self):
+        p = run_rmx(["project", "update", "1", "--desc", "说明", "--yes", "--json"],
+                    env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+
 
 class TestIssueRead(unittest.TestCase):
     def test_list_default_open_only(self):
@@ -292,6 +318,17 @@ class TestIssueWrite(unittest.TestCase):
                     env_extra=online())
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_subtask_dry_run_inherits_project(self):
+        out = parse_out(run_rmx(["issue", "subtask", "--parent", "1", "--subject", "子",
+                                 "--dry-run", "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["issue"]["parent_issue_id"], 1)
+        self.assertIsNotNone(out["data"]["payload"]["issue"]["project_id"])
+
+    def test_subtask_requires_subject(self):
+        p = run_rmx(["issue", "subtask", "--parent", "1", "--subject", "",
+                     "--dry-run", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+
     def test_transition_unknown_status(self):
         p = run_rmx(["issue", "transition", "1", "--to", "999", "--yes", "--json"],
                     env_extra=online())
@@ -329,6 +366,22 @@ class TestTime(unittest.TestCase):
         out = parse_out(run_rmx(["time", "log", "--hours", "1", "--issue", "1",
                                  "--dry-run", "--json"], env_extra=online()))
         self.assertEqual(out["data"]["payload"]["time_entry"]["hours"], 1.0)
+
+    def test_update_dry_run(self):
+        out = parse_out(run_rmx(["time", "update", "1", "--hours", "3", "--dry-run",
+                                 "--json"], env_extra=online()))
+        self.assertEqual(out["data"]["payload"]["time_entry"]["hours"], 3.0)
+        self.assertIn("current", out["data"])
+
+    def test_update_requires_change(self):
+        p = run_rmx(["time", "update", "1", "--json"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "NOTHING_TO_UPDATE")
+
+    def test_update_ok(self):
+        p = run_rmx(["time", "update", "1", "--hours", "4", "--yes", "--json"],
+                    env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_log_ok(self):
         out = parse_out(run_rmx(["time", "log", "--hours", "1.5", "--issue", "1",
@@ -375,7 +428,7 @@ class TestRemovedCommands(unittest.TestCase):
     def test_removed_subcommands_gone(self):
         for args in (["report", "product"], ["prefs", "show"], ["digest", "--json"],
                      ["issue", "tree"], ["time", "summary"], ["member", "load"],
-                     ["install"], ["start"], ["project", "members", "1"]):
+                     ["install"], ["start"], ["project", "load", "1"]):
             p = run_rmx(args + ["--json"], env_extra=online())
             self.assertEqual(p.returncode, 2, f"{args} 未被移除")
 
