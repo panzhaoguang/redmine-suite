@@ -1,6 +1,6 @@
 ---
 name: redmine-suite
-version: 2.25.1
+version: 2.27.0
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 # Redmine Suite
@@ -97,7 +97,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/sites/<企业>/{cache,users/<login>/cache}/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
 - **先读缓存，再查服务（省请求、省上下文）**：名单类数据都在本地，路径分两级——
   - 企业级：`~/.redmine-suite/sites/<企业>/cache/cache-<host>-<kind>.json`，`kind` = `status|tracker|priority|activity|custom_field`
-  - 账号级：`~/.redmine-suite/sites/<企业>/users/<login>/cache/`，`kind` = `query|role|project|projectlist|user|group|members-<项目id>|proj-<项目id>`、`wf-<host>.json`
+  - 账号级：`~/.redmine-suite/sites/<企业>/users/<login>/cache/`，`kind` = `query|role|project|projectlist|user|group|members-<项目id>|people-<项目id>|proj-<项目id>`、`wf-<host>.json`
   - 文件结构 `{"v":2,"ts":<unix 秒>,"items":[...]}`。做法固定三步：
     1. 先 `Read` 文件：`v == 2` 且 `now - ts` 在可接受天数内（默认 7 天，`config update --agent-cache-days` 可改）→ **直接用**，回答里注明「取自本地缓存，X 前」；
     2. 文件不存在、`v` 不是 2、或已超期 → 跑对应命令取一次（结果会自动回写缓存）：枚举用 `meta statuses|trackers|priorities|activities`、自定义字段用 `profile refresh`、已存查询用 `query list`、按名字解析用 `resolve <project|user|group|query> <名称>`、项目配置用 `project info <id>`、项目列表用 `project list`（按 `--status/--include/--all/--limit` 组合各存一份，1 小时）；
@@ -110,6 +110,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - **rmx 取数阈值统一 1 小时**（项目/查询/群组/用户/成员/枚举/字段同一阈值）：1h 内命中省一次请求，超时下次调用自动重取，不必手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效
 - 定时/批量场景用 `RMX cache sync --if-stale`：只刷过期的，没变化就一次请求都不发
 - 过期或怀疑不新时 `RMX cache sync`（可 `--only project,user`）一次性刷新；日常业务命令（`issue list`、`time list` 等）会自动维护缓存，`project update` 成功会清项目缓存
+- **按名字指派**：`--assignee` 可直接写姓名/login（`issue create|update|assign`、`subtask`），CLI 先按「项目成员 → 见过的人」解析成 id 再发请求；解析不到只报错不发请求。`issue list` / `issue show` 会顺手把响应里出现的指派人、作者、关注者、评论人写进 `people-<项目id>` 缓存，所以普通账号（读不到 `/users.json`）也能按名字指派
 - 名称解析先查缓存，解析不到会自动刷新一次；`--refresh` 全局强制重取
 - `-o json|table|compact` 统一格式开关（`table` 即 `--md`，`compact` 即 `--compact`）；不支持 csv，用 `-o json --jq '...|@csv'`
 - `--md` 人读表格（默认优先）；`--compact` 单行 JSON；`--fields id,subject,status` 只留指定字段；`--brief` 详情摘要；`--quiet` 省略 meta（`warnings` 始终保留）；`--full` 取原始对象（`issue show` 描述默认截断，`--max-desc` 可调）

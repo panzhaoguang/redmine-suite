@@ -48,7 +48,7 @@ RMX meta statuses                               # statuses/trackers/priorities/a
 ## 名称解析（不必先查 id）
 
 ```bash
-RMX issue create --project demo-project --subject "x" --tracker 任务 --assignee 张三 --priority 高
+RMX issue create --project demo-project --subject "x" --tracker 任务 --assignee 张三 --priority 高  # 姓名自动解析
 RMX issue list --project vpp-dr --tracker 需求 --status 进行中
 RMX time log --issue 123 --hours 2 --activity 开发 --user 张三
 RMX project show 企业门户            # id / identifier / 名称 都行
@@ -157,6 +157,7 @@ RMX profile refresh        # 立刻重抓状态/类型/优先级/活动/字段/�
 - 存储：实例枚举在 `sites/<企业>/cache/`，账号相关的在 `sites/<企业>/users/<login>/cache/`，文件名 `cache-<host>-<kind>.json`，不另存副本
 - `rmx` 取数 1 小时；Agent 直接 Read 可接受天数默认 7，`config update --agent-cache-days N` 改
 - 项目成员/配置包按项目分文件：`members-<pid>.json` / `proj-<pid>.json`
+- 见过的人按项目分文件：`people-<pid>.json`（`issue list`/`issue show` 自动记录指派人、作者、关注者、评论人），按名字指派时作兜底名单
 
 ## 企业必填规则（rules.json）
 
@@ -234,7 +235,7 @@ RMX issue show 1 --brief --jq '.due_date // "未设置"'
 RMX issue create --project 1 --subject "标题" --tracker 1 --dry-run
 RMX issue create --project 1 --subject "标题" --tracker 1 --desc-file prd.md --yes
 echo "长描述…" | RMX issue create --project 1 --subject "x" --tracker 1 --desc-stdin --yes
-RMX issue update 123 --assignee 10 --priority 3 --due 2026-12-31 --progress 60 --note "备注" --yes
+RMX issue update 123 --assignee 张三 --priority 3 --due 2026-12-31 --progress 60 --note "备注" --yes   # 姓名/login/id 均可，先解析成 id
 RMX issue transition 123 --to "已解决" --yes      # --to 接状态 id 或名称，受工作流限制
 RMX issue close 123 --yes                        # 自动挑 is_closed 状态（优先 已解决/已关闭）
 RMX issue reopen 123 --yes                       # 自动挑非关闭状态

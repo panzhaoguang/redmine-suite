@@ -39,7 +39,7 @@ SCHEMA = 2
 #   AGENT_TTL —— Agent 直接 Read 缓存文件可以接受到多旧：7 天
 TTLS = {k: 3600 for k in ("tracker", "status", "priority", "activity", "custom_field",
                           "query", "project", "projectlist", "group", "user",
-                          "members", "proj")}
+                          "members", "people", "proj")}
 TTL = 3600
 AGENT_TTL_DAYS_DEFAULT = 7
 AGENT_TTL = AGENT_TTL_DAYS_DEFAULT * 24 * 3600   # 兼容旧引用（默认值）
@@ -74,6 +74,7 @@ CACHE_KINDS = {
     "group": "群组/部门（id/name）",
     "user": "用户（id/name/login）",
     "members": "项目成员（id/name/login/角色，按项目分文件）",
+    "people": "见过的人（指派/作者/评论人，按项目分文件，供按名字指派）",
     "proj": "项目配置包（基础信息/跟踪器/模块/分类/成员/版本，按项目分文件）",
     "status": "状态枚举",
     "tracker": "跟踪器枚举",
@@ -199,9 +200,12 @@ def _pick(kind: str, value: str, items: list, field: str = "id"):
                 "AMBIGUOUS_NAME", f"{kind}「{value}」有多个匹配: {names}",
                 hint=f"用 id 或写全名称。可选: {[i.get('name') for i in items]}",
                 exit_code=EXIT_USAGE)
+    names = [i.get("name") for i in items if i.get("name")]
+    preview = names[:20] + ([f"…另 {len(names) - 20} 个"] if len(names) > 20 else [])
+    gap = " " if kind.isascii() else ""
     raise RedmineError(
-        "UNKNOWN_NAME", f"找不到 {kind}「{value}」",
-        hint=f"可选值: {[i.get('name') for i in items]}",
+        "UNKNOWN_NAME", f"找不到{gap}{kind}「{value}」",
+        hint=f"可选值: {preview}",
         exit_code=EXIT_USAGE)
 
 
@@ -283,6 +287,104 @@ def members_items(client, project_id, refresh: bool = False) -> list:
     return _cached(client, f"members-{project_id}", fetch, refresh)
 
 
+def _people_file(client, project_id):
+    return _cache_file(client, f"people-{project_id}")
+
+
+def remember_people(client, issues, default_project=None) -> int:
+    """把响应里「见过的人」增量并入 people-<项目id> 缓存。
+
+    指派人、作者、评论人、关注人都算：普通账号读不到 /users.json，但只要在
+    项目里出现过，就有 id/name 可用，指派时按名字解析不用再发请求。
+    """
+    groups: dict = {}
+    for it in issues or []:
+        if not isinstance(it, dict):
+            continue
+        pid = (it.get("project") or {}).get("id") or default_project
+        if not pid:
+            continue
+        bucket = groups.setdefault(int(pid), {})
+        people = [it.get("assigned_to"), it.get("author")]
+        people += list(it.get("watchers") or [])
+        people += [j.get("user") for j in (it.get("journals") or [])]
+        for u in people:
+            if not isinstance(u, dict) or not u.get("id"):
+                continue
+            uid = int(u["id"])
+            name = (u.get("name")
+                    or f"{u.get('lastname', '')}{u.get('firstname', '')}".strip())
+            row = {"id": uid, "name": name, "login": u.get("login")}
+            bucket[uid] = {k: v for k, v in row.items() if v}
+    written = 0
+    for pid, found in groups.items():
+        if not found:
+            continue
+        path = _people_file(client, pid)
+        items = []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if raw.get("v") == SCHEMA:
+                items = raw.get("items") or []
+        except (OSError, ValueError):
+            pass
+        merged = {int(i["id"]): dict(i) for i in items if i.get("id") is not None}
+        for uid, row in found.items():
+            merged[uid] = {**merged.get(uid, {}), **row}
+        try:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"v": SCHEMA, "ts": int(time.time()),
+                                       "items": sorted(merged.values(), key=lambda x: x["id"])},
+                                      ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+            written += len(found)
+        except OSError:
+            pass
+    return written
+
+
+def people_items(client, project_id=None, refresh: bool = False) -> list:
+    """people-<项目id> 缓存；不传项目时把该身份所有项目的人合并去重。"""
+    if project_id:
+        try:
+            raw = json.loads(_people_file(client, project_id).read_text(encoding="utf-8"))
+            return raw.get("items") or [] if raw.get("v") == SCHEMA else []
+        except (OSError, ValueError):
+            return []
+    out: dict = {}
+    try:
+        for path in sorted(cache_dir(client).glob("cache-*-people-*.json")):
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            for it in raw.get("items") or []:
+                if it.get("id") is not None:
+                    out[int(it["id"])] = it
+    except OSError:
+        pass
+    return list(out.values())
+
+
+def known_people(client) -> list:
+    """本地已知的人：所有 people-*/members-* 缓存合并去重（离线也能按名字指派）。"""
+    out: dict = {}
+    try:
+        for pattern in ("cache-*-people-*.json", "cache-*-members-*.json"):
+            for path in sorted(cache_dir(client).glob(pattern)):
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                for it in raw.get("items") or []:
+                    if it.get("id") is not None and int(it["id"]) not in out:
+                        out[int(it["id"])] = {"id": int(it["id"]), "name": it.get("name"),
+                                              "login": it.get("login")}
+    except OSError:
+        pass
+    return list(out.values())
+
+
 def project_bundle(client, project_id, refresh: bool = False) -> dict:
     """单个项目的「不常变」配置包：基础信息 + 跟踪器 + 模块 + 分类 + 成员 + 版本。
 
@@ -346,11 +448,21 @@ def resolve_user(client, value, project_id=None):
             candidates = members_items(client, project_id)
         except RedmineError:
             pass
+    # 项目成员拿不到（或已不是成员）时，用「响应里见过的人」兜底
+    try:
+        known = {int(c["id"]): c for c in candidates if c.get("id") is not None}
+        for p in people_items(client, project_id):
+            if p.get("id") is not None and int(p["id"]) not in known:
+                candidates.append(p)
+    except RedmineError:
+        pass
     if not candidates:
         try:
             candidates = user_items(client)
         except RedmineError:
             pass
+    if not candidates:
+        candidates = people_items(client, None) or known_people(client)
     if not candidates:
         try:
             data = client.get("/users.json", {"name": s, "status": "*", "limit": 100}) or {}
@@ -495,21 +607,23 @@ def cache_entries(client) -> list:
         except (OSError, ValueError):
             item["stale"] = True
         out.append(item)
-    for path in sorted(cache_dir(client).glob(f"cache-{slug}-members-*.json")):
-        pid = path.stem.rsplit("-", 1)[-1]
-        item = {"kind": f"members-{pid}", "desc": f"项目 {pid} 成员",
-                "path": str(path), "exists": True, "count": None, "age_s": None,
-                "ttl_s": _ttl("members"), "agent_ttl_s": agent_ttl(),
-                "stale": None, "agent_stale": None}
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            item["count"] = len(raw.get("items") or [])
-            item["age_s"] = int(now - raw.get("ts", 0))
-            item["stale"] = item["age_s"] > _ttl("members")
-            item["agent_stale"] = item["age_s"] > agent_ttl()
-        except (OSError, ValueError):
-            item["stale"] = True
-        out.append(item)
+    for kind_name, desc_txt in (("people", "项目 {pid} 见过的人"),
+                                ("members", "项目 {pid} 成员")):
+        for path in sorted(cache_dir(client).glob(f"cache-{slug}-{kind_name}-*.json")):
+            pid = path.stem.rsplit("-", 1)[-1]
+            item = {"kind": f"{kind_name}-{pid}", "desc": desc_txt.format(pid=pid),
+                    "path": str(path), "exists": True, "count": None, "age_s": None,
+                    "ttl_s": _ttl(kind_name), "agent_ttl_s": agent_ttl(),
+                    "stale": None, "agent_stale": None}
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                item["count"] = len(raw.get("items") or [])
+                item["age_s"] = int(now - raw.get("ts", 0))
+                item["stale"] = item["age_s"] > _ttl(kind_name)
+                item["agent_stale"] = item["age_s"] > agent_ttl()
+            except (OSError, ValueError):
+                item["stale"] = True
+            out.append(item)
     return out
 
 

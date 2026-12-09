@@ -51,6 +51,16 @@ def _issue_summary(issue: dict) -> dict:
         "done_ratio": issue.get("done_ratio"),
         "updated_on": issue.get("updated_on"),
     }
+def _norm_assignee(client, value, project_id=None):
+    """指派人支持姓名/login/id/me：数字与 me 原样，其余按「项目成员 + 见过的人」解析。"""
+    if value in (None, ""):
+        return value
+    text = str(value).strip()
+    if text.isdigit() or text.lower() in ("me", "我"):
+        return value
+    return resolvelib.resolve_user(client, text, project_id)
+
+
 def cmd_issue_list(args) -> int:
     client, cfg = make_client(args)
     project_explicit = bool(args.project)
@@ -126,6 +136,10 @@ def cmd_issue_list(args) -> int:
         meta = {"total": (data or {}).get("total_count"), "returned": len(issues),
                 "endpoint": "/issues.json"}
     audit_call(args, client, "GET", "/issues.json", params, t0=t0)
+    try:
+        resolvelib.remember_people(client, issues, args.project)
+    except Exception:
+        pass
     if not args.md and not getattr(args, "full", False):
         issues = [_issue_summary(i) for i in issues]   # 列表默认只回摘要字段，省 token
     if query_id is not None:
@@ -181,6 +195,10 @@ def cmd_issue_show(args) -> int:
     data = client.get(f"/issues/{args.id}.json", params)
     audit_call(args, client, "GET", f"/issues/{args.id}.json", params, t0=t0)
     issue = (data or {}).get("issue", data)
+    try:
+        resolvelib.remember_people(client, [issue])
+    except Exception:
+        pass
     full = bool(getattr(args, "full", False))
     max_desc = None if full else getattr(args, "max_desc", 500)
     if args.md:
@@ -285,6 +303,10 @@ def cmd_issue_update(args) -> int:
     client, cfg = make_client(args)
     if args.project:
         args.project = resolvelib.resolve_project(client, args.project)
+    if getattr(args, "assignee", None) and not args.project:
+        # 指派按项目成员解析：先拿到这条 issue 的项目，再让 normalize_args 解析
+        brief = _issue_brief(client, args, args.id, include="")
+        args.project = (brief.get("project") or {}).get("id")
     normalize_args(args, client, args.project)
     issue = _issue_payload_from_args(args)
     if args.clear_assignee:
@@ -491,6 +513,8 @@ def cmd_issue_subtask(args) -> int:
             raise RedmineError("PROJECT_REQUIRED",
                                "无法从父任务推断项目，请显式传 --project",
                                exit_code=EXIT_USAGE)
+    if getattr(args, "assignee", None):
+        args.assignee = _norm_assignee(client, args.assignee, project_id)
     payload = {"issue": {"project_id": project_id, "subject": args.subject,
                          "parent_issue_id": args.parent}}
     if args.tracker:
