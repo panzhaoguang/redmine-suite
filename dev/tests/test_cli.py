@@ -161,6 +161,42 @@ class TestInstanceRules(unittest.TestCase):
         ok = run_rmx(args + ["--cf", "2=17"], env_extra=env)
         self.assertEqual(ok.returncode, 0, ok.stderr)
 
+    def test_tracker_specific_rule_overrides_base(self):
+        """按跟踪器细分：Feature 不需要来源，其它跟踪器仍按基础规则。"""
+        home = tempfile.mkdtemp(prefix="rmx-tracker-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["rules", "init", "--offline", "--json"], env_extra=env)
+        rp = Path(home) / "rules.json"
+        raw = json.loads(rp.read_text(encoding="utf-8"))
+        raw["transitions"]["In Progress"] = {
+            "require": ["assigned_to", "custom_field:2"],
+            "trackers": {"Feature": {"require": ["assigned_to"]}},
+        }
+        rp.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        # issue 1 → tracker Feature，只给指派人即可
+        ok = run_rmx(["issue", "transition", "1", "--to", "2", "--assignee", "2",
+                      "--dry-run", "--json"], env_extra=env)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        # issue 2 → tracker 需求，仍要来源
+        bad = run_rmx(["issue", "transition", "2", "--to", "2", "--assignee", "2",
+                       "--dry-run", "--json"], env_extra=env)
+        self.assertEqual(bad.returncode, 6, bad.stderr)
+        self.assertIn("来源", parse_err(bad)["error"]["message"])
+        self.assertIn("In Progress", parse_err(bad)["error"]["message"])
+
+    def test_init_creates_personal_template(self):
+        """rules init 顺手建个人层模板，且不覆盖已有内容。"""
+        home = tempfile.mkdtemp(prefix="rmx-initp-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        out = parse_out(run_rmx(["rules", "init", "--offline", "--json"], env_extra=env))["data"]
+        self.assertTrue(out["personal_written"])
+        self.assertTrue((Path(home) / "rules.personal.json").is_file())
+        pf = Path(home) / "rules.personal.json"
+        pf.write_text('{"limits": {"daily_hours": 6}}', encoding="utf-8")
+        again = parse_out(run_rmx(["rules", "init", "--offline", "--json"], env_extra=env))["data"]
+        self.assertFalse(again["personal_written"])
+        self.assertIn("daily_hours", pf.read_text(encoding="utf-8"))
+
     def test_personal_layer_appends_and_overrides(self):
         """个人层：extra_require 追加，limits 覆盖，require 替换。"""
         home = tempfile.mkdtemp(prefix="rmx-personal-")

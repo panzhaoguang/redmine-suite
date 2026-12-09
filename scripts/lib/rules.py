@@ -18,6 +18,12 @@
   - `defaults`：逐键覆盖，供 CLI 缺省值使用（如默认活动）
   两层文件都不存在 = 不校验（脚本化场景照常工作）。
 
+按跟踪器细分（可选）：`transitions.<状态>.trackers.<跟踪器名>` 命中时**替换**该状态的基础
+  require（也可以只写 extra_require 做追加），键 `"*"` 表示所有跟踪器的兜底。
+  例：缺陷不需要来源 →
+    "已排期": {"require": [...来源...],
+               "trackers": {"缺陷": {"require": ["assigned_to","start_date","due_date"]}}}
+
 本文件由 AI 生成（2.16.0），需人工复核。
 """
 from __future__ import annotations
@@ -34,8 +40,9 @@ DEFAULT_RULES = {
     "note": "企业与实例相关：改这里即可，保存后下一次调用立即生效；删除本文件则关闭本地预校验",
     "time_log": {"require": ["issue", "activity", "comment"]},
     "transitions": {
-        "已排期": {"require": ["assigned_to", "start_date", "due_date", "custom_field:2"]},
-        "已解决": {"require": ["custom_field:30", "custom_field:25"]},
+        "已排期": {"require": ["assigned_to", "start_date", "due_date", "custom_field:2"],
+                   "trackers": {}},
+        "已解决": {"require": ["custom_field:30", "custom_field:25"], "trackers": {}},
     },
     "limits": {"daily_hours": 12},
     "labels": {
@@ -119,7 +126,13 @@ def merge(ent: dict | None, per: dict | None) -> dict | None:
     if "transitions" in per:
         table = dict(out.get("transitions") or {})
         for status, rule in (per.get("transitions") or {}).items():
-            table[status] = _merge_require(table.get(status), rule, status)
+            merged = _merge_require(table.get(status), rule, status)
+            if "trackers" in rule:
+                tb = dict(((table.get(status) or {}).get("trackers")) or {})
+                for tname, trule in (rule.get("trackers") or {}).items():
+                    tb[tname] = _merge_require(tb.get(tname), trule, tname)
+                merged["trackers"] = tb
+            table[status] = merged
         out["transitions"] = table
     for k in ("limits", "defaults", "labels"):
         if k in per:
@@ -167,6 +180,9 @@ def describe() -> dict:
         for st, rule in (ent.get("transitions") or {}).items():
             for k in rule.get("require") or []:
                 origin[f"transitions.{st}.{k}"] = "enterprise"
+            for tn, trule in (rule.get("trackers") or {}).items():
+                for k in (trule.get("require") or []) + (trule.get("extra_require") or []):
+                    origin[f"transitions.{st}·{tn}.{k}"] = "enterprise"
     if per:
         for k in ((per.get("time_log") or {}).get("require") or []) + \
                  ((per.get("time_log") or {}).get("extra_require") or []):
@@ -174,6 +190,9 @@ def describe() -> dict:
         for st, rule in (per.get("transitions") or {}).items():
             for k in (rule.get("require") or []) + (rule.get("extra_require") or []):
                 origin[f"transitions.{st}.{k}"] = "personal"
+            for tn, trule in (rule.get("trackers") or {}).items():
+                for k in (trule.get("require") or []) + (trule.get("extra_require") or []):
+                    origin[f"transitions.{st}·{tn}.{k}"] = "personal"
         for k in (per.get("limits") or {}):
             origin[f"limits.{k}"] = "personal"
     return {"active": active, "enterprise": ent, "personal": per,
@@ -241,15 +260,33 @@ def defaults(rules: dict | None) -> dict:
     return dict((rules or {}).get("defaults") or {})
 
 
-def check_transition(target_name: str, current: dict, payload: dict,
-                     rules: dict | None) -> tuple[list[str], str | None]:
-    """状态流转前的必填校验。返回 (缺失项, 命中的规则状态名)。"""
+def transition_rule(rules: dict | None, target_name: str,
+                    tracker: str | None = None) -> tuple[list[str], str | None]:
+    """取目标状态该跟踪器适用的必填项与展示名。返回 (require 列表, 命中的规则名)。"""
     if not rules:
         return [], None
-    table = rules.get("transitions") or {}
-    rule = table.get(target_name)
-    if not rule:
+    base = (rules.get("transitions") or {}).get(target_name)
+    if not base:
         return [], None
-    missing = [_label(rules, k) for k in (rule.get("require") or [])
-               if not _present(payload, current, k)]
-    return missing, target_name
+    block = None
+    label = target_name
+    trackers = base.get("trackers") or {}
+    if tracker and tracker in trackers:
+        block, label = trackers[tracker], f"{target_name}·{tracker}"
+    elif tracker and "*" in trackers:
+        block, label = trackers["*"], f"{target_name}·全部跟踪器"
+    req = list((block or {}).get("require") or base.get("require") or [])
+    for k in (block or {}).get("extra_require") or []:
+        if k not in req:
+            req.append(k)
+    return req, label
+
+
+def check_transition(target_name: str, current: dict, payload: dict,
+                     rules: dict | None, tracker: str | None = None) -> tuple[list[str], str | None]:
+    """状态流转前的必填校验。返回 (缺失项, 命中的规则名)。tracker 用于按跟踪器细分。"""
+    req, label = transition_rule(rules, target_name, tracker)
+    if not label:
+        return [], None
+    missing = [_label(rules, k) for k in req if not _present(payload, current, k)]
+    return missing, label

@@ -56,9 +56,10 @@ RMX issue create --project 160 --tracker 任务 --subject "标题" --cf 2=17 --y
 ## 两层规则：企业层 + 个人层
 
 ```bash
-RMX rules init                 # 首次：写企业层默认值，并抓一份企业信息快照（见下节）
-RMX rules init --offline       # 只写规则，不连服务器
-RMX rules personal             # 建个人层模板 rules.personal.json（可选）
+RMX rules init                 # 首次：写企业层默认值 + 个人层模板 + 企业信息快照
+RMX rules init --offline       # 只写规则/模板，不连服务器
+RMX rules init --no-personal   # 不动个人层
+RMX rules personal             # 单独重建个人层模板（含 --force 覆盖）
 RMX rules show --md            # 生效规则 + 每项来源（enterprise / personal）
 RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
 ```
@@ -76,6 +77,29 @@ RMX rules path                 # 三个路径：企业层 / 个人层 / 快照
 | `transitions.<状态>.require` | **整段替换**企业层的该状态列表 |
 | `limits.daily_hours` | 覆盖上限（企业 12，你写 8 就按 8 提醒） |
 | `defaults.activity` | CLI 没给 `--activity` 时按它补，并在 `meta.warnings` 注明 |
+
+### 按跟踪器细分
+
+同一个状态在不同跟踪器下要求不一样时（最常见的例子：缺陷不用填来源），写 `trackers` 子块：
+
+```json
+{
+  "transitions": {
+    "已排期": {
+      "require": ["assigned_to", "start_date", "due_date", "custom_field:2"],
+      "trackers": {
+        "缺陷": {"require": ["assigned_to", "start_date", "due_date"]},
+        "*":   {"extra_require": []}
+      }
+    }
+  }
+}
+```
+
+- 命中 `trackers.<跟踪器>` 时，**该块替换**基础 `require`；块内写 `extra_require` 则追加
+- 键 `"*"` 是所有跟踪器的兜底（没有专属块时用它）
+- 跟踪器名与 `rmx meta trackers` 一致；改名后要同步，否则退回基础规则
+- `rules show --md` 会把它们分成「改「已排期」·缺陷 覆盖 / 追加」两类显示
 
 个人层示例（「我这个人要求报工填工时，上限按 8 小时，默认活动=开发」）：
 

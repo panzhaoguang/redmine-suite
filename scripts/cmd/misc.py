@@ -449,6 +449,9 @@ def cmd_rules(args) -> int:
                                     "个人规则") if args.md else None)
             return EXIT_OK
         p, written = ruleslib.save_defaults(force=force)
+        personal_path, personal_written = None, False
+        if not getattr(args, "no_personal", False):
+            personal_path, personal_written = ruleslib.save_personal(force=False)
         # 顺手取一份企业自定义信息（离线/未配置时跳过，不影响规则写入）
         prof, warn = None, []
         if not getattr(args, "offline", False):
@@ -462,12 +465,18 @@ def cmd_rules(args) -> int:
             loaded = ruleslib.load()
         except ValueError as e:
             raise RedmineError("RULES_INVALID", str(e), exit_code=EXIT_USAGE) from None
-        emit(args, {"path": str(p), "written": written, "rules": loaded, "profile": prof},
+        emit(args, {"path": str(p), "written": written,
+                    "personal_path": str(personal_path) if personal_path else None,
+                    "personal_written": personal_written,
+                    "rules": loaded, "profile": prof},
              {"warnings": ([] if written else ["已存在 rules.json，未覆盖；要重建加 --force"]) + warn},
              md=output.md_table(["项", "值"],
                                 [["企业规则", str(p)],
-                                 ["个人规则", str(ruleslib.personal_path())],
+                                 ["个人规则", (str(personal_path) if personal_path
+                                              else "未创建（--no-personal）")],
                                  ["是否新写", "是" if written else "否"],
+                                 ["个人层", "新建模板" if personal_written
+                                  else ("已存在，保持原样" if personal_path else "跳过")],
                                  ["企业信息快照", (prof or {}).get("path", "未取")],
                                  ["快照条数", str((prof or {}).get("counts") or "-")]],
                                 "规则初始化") if args.md else None)
@@ -501,6 +510,14 @@ def cmd_rules(args) -> int:
         for key in rule.get("require") or []:
             rows.append([f"改「{st}」必填", labels.get(key, key),
                          info["origin"].get(f"transitions.{st}.{key}", "enterprise")])
+        for tn, trule in (rule.get("trackers") or {}).items():
+            target = "全部跟踪器" if tn == "*" else tn
+            for key in (trule.get("require") or []):
+                rows.append([f"改「{st}」·{target} 覆盖", labels.get(key, key),
+                             info["origin"].get(f"transitions.{st}·{tn}.{key}", "enterprise")])
+            for key in (trule.get("extra_require") or []):
+                rows.append([f"改「{st}」·{target} 追加", labels.get(key, key),
+                             info["origin"].get(f"transitions.{st}·{tn}.{key}", "enterprise")])
     for k, v in (active.get("limits") or {}).items():
         rows.append(["上限", f"{k} = {v}", info["origin"].get(f"limits.{k}", "enterprise")])
     emit(args, data, {"warnings": warnings},

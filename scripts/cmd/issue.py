@@ -331,15 +331,21 @@ def _transition_extras(args, client) -> dict:
     return extra
 
 
-def _check_transition_rules(target_name: str, issue: dict, payload_issue: dict) -> None:
-    """按 rules.json 校验目标状态的必填项：本次 payload 或当前对象有值即可。"""
+def _check_transition_rules(target_name: str, issue: dict, payload_issue: dict,
+                            tracker: str | None = None) -> None:
+    """按 rules.json 校验目标状态的必填项：本次 payload 或当前对象有值即可。
+
+    tracker 用于「同一个状态在不同跟踪器下要求不同」的细分规则。
+    """
     try:
         rules = ruleslib.load()
     except ValueError as e:
         raise RedmineError("RULES_INVALID", str(e),
                            hint=f"修好 {ruleslib.path()} 或删除该文件关闭校验",
                            exit_code=EXIT_USAGE) from None
-    missing, hit = ruleslib.check_transition(target_name, issue, payload_issue, rules)
+    if tracker is None:
+        tracker = output.pick(issue, "tracker", "name")
+    missing, hit = ruleslib.check_transition(target_name, issue, payload_issue, rules, tracker)
     if missing:
         raise RedmineError(
             "RULE_VIOLATION",

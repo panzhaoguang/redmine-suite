@@ -495,6 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
     r2 = rusub.add_parser("init", help="写入本实例默认规则，并抓一份企业自定义信息快照")
     r2.add_argument("--force", action="store_true", help="覆盖已有 rules.json")
     r2.add_argument("--offline", action="store_true", help="只写规则，不抓企业信息快照")
+    r2.add_argument("--no-personal", action="store_true", help="不创建个人层模板")
     r2.set_defaults(func=cmd_rules)
     r3 = rusub.add_parser("path", help="打印规则文件路径（企业/个人/快照）")
     r3.set_defaults(func=cmd_rules)

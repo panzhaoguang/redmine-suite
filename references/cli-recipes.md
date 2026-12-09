@@ -158,7 +158,8 @@ RMX profile refresh        # 管理员改过枚举/字段后立即重抓
 ## 企业必填规则（rules.json）
 
 ```bash
-RMX rules personal           # 建个人层模板（追加/覆盖企业层）
+RMX rules init              # 企业层 + 个人层模板 + 企业信息快照，一次到位
+RMX rules personal           # 单独建/重建个人层模板（追加/覆盖企业层）
 RMX rules show --md     # 当前生效的必填规则
 RMX rules init          # 写入本实例默认规则（已存在需 --force）
 RMX rules path          # rules.json 路径
