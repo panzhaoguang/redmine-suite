@@ -72,6 +72,24 @@
 - 自己：`GET /users/current.json`（`include=memberships` 拿角色字典）
 - ⚠️ 管理员账号响应含 `api_key` 明文 —— CLI 输出层统一脱敏为 `***`
 
+## 枚举、自定义字段、已存查询、工作流
+
+| 端点 | 实况（本实例 2026-12 实测） |
+|---|---|
+| `GET /issue_statuses.json` | 200，`{id,name,is_closed}` |
+| `GET /trackers.json` | 200，`{id,name}` |
+| `GET /enumerations/issue_priorities.json` | 200 |
+| `GET /enumerations/time_entry_activities.json` | 200，含 `default` 标记 |
+| `GET /custom_fields.json` | 200，字段名是 **`is_required`**、**`field_format`**（不是 `required`/`type`），`possible_values` 带 `{value,label}` |
+| `GET /queries.json` | 200，只给 `id/name/is_public/project_id`；`POST /queries.json` → 403（不能建已存查询） |
+| `GET /roles.json` | 200（管理员）；普通账号 403，用 `/projects/:id/memberships.json` 降级 |
+| `GET /workflows.json` | **403**：该路由只认管理员网页 session，API Key 拿不到完整「角色×跟踪器×状态」矩阵 |
+| `GET /settings.json` | 403（含 API 开关状态，只能人工在网页端确认） |
+| `include=allowed_statuses` | 单条 issue 可拿到「当前可去的状态」，是工作流唯一可用来源 |
+
+结论：**完整工作流矩阵无法通过 REST 获取**。`rmx` 改为观测式记录（每次流转把 `allowed_statuses` 归档），
+实现见 `references/instance-rules.md` 的工作流小节；建单/改状态前应先看已观测到的路径，不要假设任意两状态互通。
+
 ## 6.x 相对 5.x 的变更
 
 - journal 响应新增 `updated_on` / `updated_by`

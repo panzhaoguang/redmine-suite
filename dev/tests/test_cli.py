@@ -1426,5 +1426,27 @@ class TestRemovedCommands(unittest.TestCase):
             self.assertEqual(p.returncode, 2, f"{args} 未被移除")
 
 
+class TestBuildVersionSync(unittest.TestCase):
+    """SKILL.md 的 version 必须与 _meta.json 同源，出包前自动回写。"""
+
+    def test_sync_skill_version_rewrites_frontmatter(self):
+        import tempfile, importlib.util, pathlib, shutil
+        root = pathlib.Path(__file__).resolve().parents[2]
+        spec = importlib.util.spec_from_file_location("build_dist", root / "dev" / "build_dist.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            shutil.copy(root / "SKILL.md", tmp / "SKILL.md")
+            (tmp / "_meta.json").write_text('{"version": "9.9.9"}', encoding="utf-8")
+            mod.SKILL_DIR = tmp
+            self.assertTrue(mod.sync_skill_version(mod.version()))
+            head = (tmp / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
+            self.assertIn("version: 9.9.9", head)
+            self.assertIn("name: redmine-suite", head)
+            self.assertIn("description:", head)
+            self.assertFalse(mod.sync_skill_version(mod.version()))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

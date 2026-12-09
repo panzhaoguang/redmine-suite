@@ -6,7 +6,7 @@ Redmine 的「必填」来自三处：自定义字段的 `is_required`、工作�
 
 ## 目录
 
-- 本实例已知约束（2026-12 核实）
+- 先确认，别背快照
 - 按规则写命令
 - 两层规则：企业层 + 个人层（含按跟踪器细分）
 - 数据存在哪、多久算旧
@@ -15,25 +15,24 @@ Redmine 的「必填」来自三处：自定义字段的 `is_required`、工作�
 - 注意
 - 状态、类型与工作流
 
-## 本实例已知约束（2026-12 核实）
+## 先确认，别背快照
 
-| 动作 | 必填 | 说明 |
-|---|---|---|
-| 提交工时 `time log` | **issue + 活动 + 备注** | 缺任一被服务端拒；本地先拦。备注可以各不相同（不同事各记一条） |
-| 单日工时合计 > 12h | 只提醒 | `meta.warnings` 提示，不阻断 |
-| 改为「已排期」 | **指派人 + 开始日期 + 结束日期 + 来源** | `assigned_to_id` / `start_date` / `due_date` / 自定义字段 2 |
-| 改为「已解决」 | **评分 + 审核人** | 自定义字段 30（A/B/C）、自定义字段 25（用户） |
-| 建任何问题 | **来源** | 自定义字段 2，`is_required=true`，取值 17=内部 / 16=外部 |
+规则和字段 id 都会变（管理员改字段、改工作流），所以这里不维护「本实例是什么」的静态表——用两条命令现查：
 
-字段 id 对照（`GET /custom_fields.json` 可复核）：
+```bash
+RMX rules show --md        # 生效规则：工时必填、各状态必填、单日上限；每行标 enterprise/personal
+RMX profile show --md      # 必填自定义字段 + 取值含义（如 来源(2: 17=内部/16=外部)）
+RMX profile show --full    # 要全部字段 id/类型/适用跟踪器时用（可配 --jq 取子集）
+```
 
-| id | 名称 | 类型 | 适用跟踪器 |
-|---|---|---|---|
-| 2 | 来源 | 枚举（内部/外部） | 全部，必填 |
-| 25 | 审核人 | 用户 | 任务/缺陷/需求/故障等 |
-| 30 | 评分 | 列表 A/B/C | 任务/缺陷/需求/故障等 |
-| 41 | 参与人员 | 用户 | 同上（非必填） |
-| 50/51 | 原因分析 / 解决方案 | 文本 | 缺陷、故障（非必填） |
+`rules show` 还会把规则引用的状态名/跟踪器/字段 id 与缓存对一遍，改名或删字段会直接点名（`unknown_status` / `unknown_field`），不会静默失效。
+
+**这条实例（2026-12 核实，仅供参考，仍以命令输出为准）**：
+
+- 报工要 issue + 活动 + 备注，缺任一被服务端拒；单日合计超 12h 只提醒不阻断
+- 改「已排期」要 指派人 + 开始日期 + 结束日期 + 来源（自定义字段 2）
+- 改「已解决」要 评分（自定义字段 30，A/B/C）+ 审核人（自定义字段 25，用户 id）
+- 建单本身就要求「来源」，服务端会按默认值 17（内部）预填
 
 ## 按规则写命令
 
@@ -203,16 +202,16 @@ RMX cache status --md     # 「Agent 可读」列会显示 14天内可用 / 过�
 
 ## 状态、类型与工作流
 
-| 数据 | 能否从 REST 拿 | 本地位置 | 命令 |
-|---|---|---|---|
-| 状态（含是否关闭） | ✅ `/issue_statuses.json` | `cache-<host>-status.json` | `RMX meta statuses --md` |
-| 类型（跟踪器） | ✅ `/trackers.json` | `cache-<host>-tracker.json` | `RMX meta trackers --md` |
-| 优先级 / 活动 | ✅ 枚举端点 | `cache-<host>-{priority,activity}.json` | `RMX meta priorities/activities` |
-| 角色 | ✅ `/roles.json`（管理员） | 不发请求时缓存 | `RMX project members` |
-| **完整工作流矩阵** | ❌ 无端点 | —— | 只能网页端管理员看 |
-| 单条 issue 可流转目标 | ✅ `issue?include=allowed_statuses` | `wf-<host>.json`（观测） | `RMX meta workflow --md` |
+端点层事实（哪些能拿、哪些 403、字段叫什么名字）统一记在 `references/api-endpoints.md`；这里只讲本地怎么存、怎么用。
 
-`GET /workflows.json` 在本实例返回 **403**（该路由只服务管理员网页端 session）。所以完整矩阵（角色 × 跟踪器 × 状态）拿不到，`rmx` 不假装有，改为**观测式记录**：每次流转前读到的 `allowed_statuses` 按「跟踪器 + 当前状态」归档，形成本账号实际能走的路径。
+| 数据 | 本地文件 | 查看 |
+|---|---|---|
+| 状态 / 跟踪器 / 优先级 / 活动 | `cache-<host>-{status,tracker,priority,activity}.json` | `RMX meta statuses` 等 |
+| 自定义字段 | `cache-<host>-custom_field.json` | `RMX profile show --md` |
+| 角色 | `cache-<host>-role.json`（普通账号可能为空） | `RMX project members` |
+| 单条 issue 的可去状态 | `wf-<host>.json`（观测累积） | `RMX meta workflow --md` |
+
+完整工作流矩阵拿不到（端点 403，见 api-endpoints.md），`rmx` 不假装有：每次流转前读到的 `allowed_statuses` 按「跟踪器 + 当前状态」归档，形成本账号实际能走的路径。
 
 ```bash
 RMX meta workflow --md                    # 已观测到的流转图
@@ -221,4 +220,4 @@ RMX meta workflow --tracker 任务 --md     # 只看某跟踪器
 
 - 观测超过 24h 标「过期」——工作流改过就会漂，重跑一次流转即刷新
 - 观测是**按账号角色**的：换人、换角色会得到不同的可去状态，这是正常现象
-- 想补全：换不同跟踪器/不同状态的 issue 各跑一次 `issue transition --dry-run` 即可积累
+- 想补全：换不同跟踪器/不同状态的 issue 各跑一次 `issue transition --dry-run`

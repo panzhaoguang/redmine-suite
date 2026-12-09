@@ -37,10 +37,34 @@ EXCLUDE_SUFFIX = {".pyc", ".pyo"}
 
 
 def version() -> str:
+    """版本号唯一来源：_meta.json（安装器/市场读它）。"""
     meta = SKILL_DIR / "_meta.json"
     if meta.is_file():
         return str(json.loads(meta.read_text(encoding="utf-8")).get("version") or "0.0.0")
     return "0.0.0"
+
+
+def sync_skill_version(ver: str) -> bool:
+    """把 _meta.json 的版本写回 SKILL.md frontmatter 的 version 行。
+
+    两处必须同源：市场侧认 frontmatter，安装器与出包认 _meta.json。
+    缺 version 行就插到 description 之后；有但不同就改。返回是否有改动。
+    """
+    import re
+    skill = SKILL_DIR / "SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    m = re.match(r"^(---\n)(.*?)(\n---\n)", text, re.S)
+    if not m:
+        return False
+    head, body, tail = m.group(1), m.group(2), m.group(3)
+    if re.search(r"^version:.*$", body, re.M):
+        new_body = re.sub(r"^version:.*$", f"version: {ver}", body, count=1, flags=re.M)
+    else:
+        new_body = body + f"\nversion: {ver}"
+    if new_body == body:
+        return False
+    skill.write_text(head + new_body + tail + text[m.end():], encoding="utf-8")
+    return True
 
 
 def collect() -> list[Path]:
@@ -68,6 +92,10 @@ def main(argv=None) -> int:
                     or str(Path.home() / "redmine-suite-dist"),
                     help="输出目录（默认 ~/redmine-suite-dist，可用 REDMINE_DIST_DIR 覆盖）")
     a = ap.parse_args(argv)
+
+    ver = version()
+    if sync_skill_version(ver):
+        print(f"[dist] SKILL.md 的 version 已同步为 {ver}")
 
     files = collect()
     missing = [n for n in ("SKILL.md", "_meta.json") if not (SKILL_DIR / n).is_file()]

@@ -104,7 +104,7 @@ def _common_options(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
 GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--json",
                "--compact", "--quiet", "--full", "--brief", "--refresh")
 GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout",
-                "--jq", "-q", "-o", "--output")
+                "--jq", "-q", "-o")
 
 
 _DASH_OFFSET = ("--server-tz",)   # 取值可能以 - 开头，argparse 会误判成选项
@@ -595,8 +595,8 @@ def main(argv=None) -> int:
     args.timeout = int(g["--timeout"]) if g.get("--timeout") else None
     args.profile = g.get("--profile")
     args.as_user = g.get("--as")
-    # -o/--output：统一格式开关（table|md / json / compact）
-    fmt = (g.get("-o") or g.get("--output") or "").lower()
+    # -o：统一格式开关（table|md / json / compact）
+    fmt = (g.get("-o") or "").lower()
     if fmt in ("table", "md", "markdown"):
         args.md = True
     elif fmt == "json":

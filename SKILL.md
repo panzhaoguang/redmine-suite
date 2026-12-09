@@ -1,5 +1,6 @@
 ---
 name: redmine-suite
+version: 2.17.0
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 
@@ -98,7 +99,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 定时/批量场景用 `RMX cache sync --if-stale`：只刷过期的，没变化就一次请求都不发
 - 过期或怀疑不新时 `RMX cache sync`（可 `--only project,user`）一次性刷新；日常业务命令（`issue list`、`time list` 等）会自动维护缓存，`project update` 成功会清项目缓存
 - 名称解析先查缓存，解析不到会自动刷新一次；`--refresh` 全局强制重取
-- `-o json|table|compact` 统一格式开关（`table` 即 `--md`）；`-o csv` 不支持，用 `-o json --jq '...|@csv'`
+- `-o json|table|compact` 统一格式开关（`table` 即 `--md`，`compact` 即 `--compact`）；不支持 csv，用 `-o json --jq '...|@csv'`
 - `--md` 人读表格（默认优先）；`--compact` 单行 JSON；`--fields id,subject,status` 只留指定字段；`--brief` 详情摘要；`--quiet` 省略 meta（`warnings` 始终保留）；`--full` 取原始对象（`issue show` 描述默认截断，`--max-desc` 可调）
 - 摘要投影里 `status/tracker/priority/assigned_to` 是**名称字符串**（`.status`）；要对象结构加 `--full` 再用 `.status.name`
 - 写终端时服务端文本里的控制符会被中和（`ESC` → `^[`、双向覆盖字符删除）；JSON 与管道输出保持原字节
@@ -117,7 +118,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 
 ## 4. 参考（按需加载，不要预读）
 
-- 完整参数与用法：`references/cli-recipes.md`；API 端点与 6.x 差异：`references/api-endpoints.md`
+- 完整参数与用法：`references/cli-recipes.md`；**REST 端点事实唯一来源**：`references/api-endpoints.md`（枚举/工作流/403 这类端点层结论都记在那里，其他文档只引用不复述）
 - 证书/mTLS 排障：`references/ca-and-tls.md`；凭据存放与脱敏：`references/credential-security.md`
 - 企业必填规则（工时/流转/建单）：`references/instance-rules.md`；改规则 `RMX rules show|init|path`
 - 代码结构：`scripts/rmx.py` 只放 parser 与分发；`scripts/lib/cli.py` 共享层（客户端、确认门禁、审计、归一、输出）；`scripts/cmd/{config,project,issue,time,misc}.py` 按领域实现。改某个命令只读对应文件
