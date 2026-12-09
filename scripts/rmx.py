@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lib import audit, config as cfglib, errors as errmod, num, output
+from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
 from lib import resolve as resolvelib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
@@ -1689,6 +1689,12 @@ def emit(args, data, meta=None, md=None):
     描述截断只由 cmd_issue_show 负责，不在这里做：dry-run 预览与非 issue 命令
     的 description 必须原样输出，否则预览与实际写入的内容不一致。
     """
+    expr = getattr(args, "jq", None)
+    if expr:
+        # --jq 先脱敏再过滤：过滤结果里也不会带出凭据
+        results = jqlib.run(expr, output.redact(data))
+        print(jqlib.render(results))
+        return
     if md is None:
         fields = getattr(args, "fields", None)
         if fields:
@@ -1708,7 +1714,8 @@ def _common_options(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
 
 GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--json",
                "--compact", "--quiet", "--full", "--brief")
-GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout")
+GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout",
+                "--jq", "-q", "-o", "--output")
 
 
 def _extract_globals(argv: list) -> tuple[dict, list]:
@@ -2003,6 +2010,30 @@ def main(argv=None) -> int:
     args.timeout = int(g["--timeout"]) if g.get("--timeout") else None
     args.profile = g.get("--profile")
     args.as_user = g.get("--as")
+    # -o/--output：统一格式开关（table|md / json / compact）
+    fmt = (g.get("-o") or g.get("--output") or "").lower()
+    if fmt in ("table", "md", "markdown"):
+        args.md = True
+    elif fmt == "json":
+        args.md = False
+    elif fmt == "compact":
+        args.md = False
+        args.compact = True
+    elif fmt:
+        output.emit_error(RedmineError(
+            "BAD_OUTPUT_FORMAT", f"不支持的输出格式: {fmt}",
+            hint="可用: -o json / -o table / -o compact（需要过滤再加 --jq）",
+            exit_code=EXIT_USAGE))
+        return EXIT_USAGE
+    args.jq = g.get("--jq") or g.get("-q")
+    if args.jq:
+        args.md = False
+        try:
+            jqlib.compile_expr(args.jq)   # 发请求前先校验表达式
+        except RedmineError as e:
+            audit_call(args, None, "CMD", "jq", ok=False)
+            output.emit_error(e)
+            return e.exit_code
     if not getattr(args, "cmd", None):
         parser.print_help()
         return EXIT_USAGE

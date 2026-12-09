@@ -515,6 +515,68 @@ class TestOutputContract(unittest.TestCase):
         self.assertTrue(all("name" in s for s in out["data"]))
 
 
+class TestJqAndFormats(unittest.TestCase):
+    """内置 --jq 子集与 -o 统一格式开关。"""
+
+    def test_jq_field_list(self):
+        p = run_rmx(["issue", "list", "--limit", "3", "--jq", ".[].id"], env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(p.stdout.strip().splitlines()), 3)
+
+    def test_jq_csv_with_summary_fields(self):
+        p = run_rmx(["issue", "list", "--limit", "2", "--jq",
+                     ".[] | [.id, .status] | @csv"], env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(",", p.stdout.splitlines()[0])
+
+    def test_jq_raw_object_with_full(self):
+        p = run_rmx(["issue", "list", "--limit", "2", "--full", "--jq",
+                     ".[] | [.id, .status.name] | @tsv"], env_extra=online())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("\t", p.stdout)
+
+    def test_jq_on_me(self):
+        p = run_rmx(["me", "-q", ".login"], env_extra=online())
+        self.assertEqual(p.stdout.strip(), "panzh")
+
+    def test_jq_length(self):
+        p = run_rmx(["issue", "list", "--limit", "3", "-q", "length"], env_extra=online())
+        self.assertEqual(p.stdout.strip(), "3")
+
+    def test_jq_invalid_fails_before_request(self):
+        p = run_rmx(["issue", "list", "-q", ".[] | $bad("], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "JQ_INVALID")
+
+    def test_output_table_equals_md(self):
+        p = run_rmx(["issue", "list", "--limit", "2", "-o", "table"], env_extra=online())
+        self.assertIn("| # |", p.stdout)
+
+    def test_output_compact_single_line(self):
+        p = run_rmx(["issue", "list", "--limit", "1", "-o", "compact"], env_extra=online())
+        self.assertEqual(len(p.stdout.strip().splitlines()), 1)
+
+    def test_output_bad_format(self):
+        p = run_rmx(["me", "-o", "csv"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "BAD_OUTPUT_FORMAT")
+
+
+class TestNeutralize(unittest.TestCase):
+    """服务端文本里的控制符不能原样打到终端。"""
+
+    def test_escape_and_bidi_removed(self):
+        from lib import output
+        out = output.neutralize("a\x1b[31mb\u202ec")
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\u202e", out)
+        self.assertIn("^[", out)
+
+    def test_normal_text_untouched(self):
+        from lib import output
+        self.assertEqual(output.neutralize("正常中文 abc"), "正常中文 abc")
+
+
 class TestRemovedCommands(unittest.TestCase):
     """已裁掉的功能必须干净报错，不能残留半个命令。"""
 

@@ -91,7 +91,35 @@ def emit_error(err, to_stderr: bool = True) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str), file=stream)
 
 
+_CTRL = {chr(c): f"^{chr(c + 64)}" for c in list(range(0, 27)) + [27, 28, 29, 30, 31]}
+_CTRL["\x7f"] = "^?"
+_BIDI = {c: None for c in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f"}
+
+
+def neutralize(text: str) -> str:
+    """把服务端返回文本里的终端控制符变成可见字符。
+
+    issue 标题、wiki 正文、用户名都由 Redmine 用户控制，一段 ESC 序列就能
+    改光标、伪造行、甚至设剪贴板。只在写终端时中和；JSON 与管道输出保持原字节。
+    """
+    if not text:
+        return text
+    out = []
+    for ch in text:
+        if ch in _BIDI:
+            continue
+        if ch in _CTRL:
+            out.append(_CTRL[ch])
+        elif "\u0080" <= ch <= "\u009f":
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def warn(msg: str) -> None:
+    if sys.stderr.isatty():
+        msg = neutralize(msg)
     print(f"[警告] {msg}", file=sys.stderr)
 
 
@@ -101,6 +129,8 @@ def _esc(v) -> str:
     if v is None:
         return "-"
     s = str(v)
+    if sys.stdout.isatty():
+        s = neutralize(s)
     return s.replace("|", "\\|").replace("\n", " ")
 
 

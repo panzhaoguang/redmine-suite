@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x 基础操作 CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题(issue)查询/新建/修改/状态流转/关闭/重开/指派/备注/子任务、耗时查记改。参数一律支持 id 或名称。用于任何 Redmine 读写。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.2.0"
+  version: "2.3.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -31,6 +31,8 @@ metadata:
 | 查 / 记 / 改耗时 | `RMX time list --issue 123 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
+| 只要几个字段 | `RMX issue list --limit 20 --jq '.[].id'` · `RMX me -q .login` |
+| 导 CSV | `RMX issue list --full --jq '.[] \| [.id, .status.name] \| @csv'` |
 | 其他端点兜底 | `RMX raw --path /issue_statuses.json` |
 
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes，非交互加 `--yes`）→ 审计日志。
@@ -52,7 +54,11 @@ metadata:
 ## 2. 输出与判读
 
 - 默认 JSON `{"ok":true,"data":...,"meta":{}}`；错误 `{"ok":false,"error":{code,message,status,hint,errors}}` 走 **stderr**
-- `--md` 人读表格（默认优先）；`--compact` 单行 JSON；`--fields id,subject,status` 只留指定字段；`--brief` 详情摘要；`--quiet` 省略 meta（`warnings` 始终保留）；`--full` 取原始对象（`issue show` 的描述默认截断，`--max-desc` 可调）
+- **`--jq` / `-q` 内置过滤（不带外部 jq）**：支持 `.a.b`、`.[0]`、`.[]`、管道 `|`、`[a, b]` 数组构造、`length`、`keys`、`@csv`、`@tsv`。字符串裸输出，其余一行一个紧凑 JSON；表达式非法在发请求前就报 `JQ_INVALID`（写操作不会只做一半）
+- `-o json|table|compact` 统一格式开关（`table` 即 `--md`）；`-o csv` 不支持，用 `-o json --jq '...|@csv'`
+- `--md` 人读表格（默认优先）；`--compact` 单行 JSON；`--fields id,subject,status` 只留指定字段；`--brief` 详情摘要；`--quiet` 省略 meta（`warnings` 始终保留）；`--full` 取原始对象（`issue show` 描述默认截断，`--max-desc` 可调）
+- 摘要投影里 `status/tracker/priority/assigned_to` 是**名称字符串**（`.status`）；要对象结构加 `--full` 再用 `.status.name`
+- 写终端时服务端文本里的控制符会被中和（`ESC` → `^[`、双向覆盖字符删除）；JSON 与管道输出保持原字节
 - 退出码：0 成功 / 2 参数 / 3 认证 / 4 网络或 TLS / 5 权限 / 6 校验 422 / 10 需确认
 - **只信 `ok` 与退出码**，不要从文字猜；`meta.warnings` 的降级与口径提示必须转述；统计必须带口径（open/closed/时间窗）
 - 输出层统一脱敏：`api_key`/`password`/`token` 一类字段一律替换为 `***`；`me` 默认只回摘要，`--full` 才回整包（仍脱敏）

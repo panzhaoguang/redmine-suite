@@ -33,6 +33,22 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
+## 过滤与格式（--jq / -o）
+
+```bash
+RMX issue list --limit 20 --jq '.[].id'                    # 只要 id，一行一个
+RMX me -q '.login'                                          # 取单字段
+RMX issue list --project 160 -q 'length'                    # 条数
+RMX issue list --full --jq '.[] | [.id, .status.name, .subject] | @csv'
+RMX issue list --full --jq '.[] | [.id, .subject] | @tsv'
+RMX issue list --limit 2 -o table                           # 同 --md
+RMX issue list --limit 2 -o compact                         # 单行 JSON
+```
+
+支持子集：`.a.b`、`.[0]`、`.[]`、`|`、`[a, b]`、`length`、`keys`、`@csv`、`@tsv`。
+不支持算术/条件/group_by；表达式非法在发请求前报 `JQ_INVALID`（写操作不会执行一半）。
+默认摘要投影里 `status` 已是名称字符串；要 `.status.name` 先加 `--full`。
+
 ## 写入（先 dry-run，再加 --yes）
 
 ```bash
