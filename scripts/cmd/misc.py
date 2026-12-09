@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
+from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, tz as tzlib
 from lib import resolve as resolvelib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
@@ -374,6 +374,20 @@ def cmd_query_list(args) -> int:
     return EXIT_OK
 def cmd_meta(args) -> int:
     client, cfg = make_client(args)
+    if getattr(args, "meta_kind", None) == "timezone":
+        snap = tzlib.status(cfg)
+        emit(args, snap,
+             md=output.md_table(
+                 ["项", "值"],
+                 [["客户端时区", f"{snap['client']['name']} ({snap['client']['offset']})"],
+                  ["客户端今天", snap["client"]["today"]],
+                  ["服务器时区", snap["server"]["offset"] or "未记录"],
+                  ["服务器时区来源", snap["server"]["source"]],
+                  ["服务器今天", snap["server"]["today"]],
+                  ["服务器日期来源", snap["server"]["today_source"]],
+                  ["是否同日", "是" if snap["same_day"] else "否"]],
+                 "时区口径") if args.md else None)
+        return EXIT_OK
     endpoints = {
         "statuses": ("/issue_statuses.json", "issue_statuses"),
         "trackers": ("/trackers.json", "trackers"),

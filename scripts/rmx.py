@@ -105,8 +105,26 @@ GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout",
                 "--jq", "-q", "-o", "--output")
 
 
+_DASH_OFFSET = ("--server-tz",)   # 取值可能以 - 开头，argparse 会误判成选项
+
+
+def _glue_dash_values(argv: list) -> list:
+    """把 `--server-tz -12:00` 粘成 `--server-tz=-12:00`，否则 argparse 报缺参。"""
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in _DASH_OFFSET and i + 1 < len(argv) and argv[i + 1][:1] in "+-" and argv[i + 1][1:2].isdigit():
+            out.append(f"{a}={argv[i + 1]}")
+            i += 2
+        else:
+            out.append(a)
+            i += 1
+    return out
+
+
 def _extract_globals(argv: list) -> tuple[dict, list]:
     """把可出现在任意位置的全局参数抽出来，剩余交给子命令 parser。"""
+    argv = _glue_dash_values(argv)
     g: dict = {}
     rest: list = []
     i = 0
@@ -186,6 +204,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="默认项目 id / identifier / 名称：issue create 与 issue/time list 不传 --project 时使用")
     pu.add_argument("--clear-default-project", dest="clear_default_project",
                     action="store_true", help="清除默认项目")
+    pu.add_argument("--server-tz",
+                    help="Redmine 服务器时区，决定 spent_on 的「今天」：+08:00 / UTC+8 / 8")
+    pu.add_argument("--clear-server-tz", dest="clear_server_tz", action="store_true",
+                    help="清除服务器时区记录（退回本地日期口径）")
     pu.set_defaults(func=cmd_config_update)
 
     # ---------------- cert / mtls：证书 ----------------
@@ -451,7 +473,9 @@ def build_parser() -> argparse.ArgumentParser:
         mk = psub.add_parser(kind)
         mk.add_argument("--refresh", action="store_true",
                         help="刷新本地名称解析缓存（默认缓存 1 小时）")
-        mk.set_defaults(func=cmd_meta)
+        mk.set_defaults(func=cmd_meta, meta_kind=kind)
+    mk = psub.add_parser("timezone", help="客户端/服务器时区与「服务器今天」口径")
+    mk.set_defaults(func=cmd_meta, meta_kind="timezone")
 
     # ---------------- raw：兜底 ----------------
     p = sub.add_parser("raw", help="任意端点兜底（删除类操作只能用这里）")

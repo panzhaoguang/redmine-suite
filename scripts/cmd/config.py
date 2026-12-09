@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
+from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output, tz as tzlib
 from lib import resolve as resolvelib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
@@ -143,6 +143,7 @@ def cmd_config_show(args) -> int:
         "client_key": cfg.get("client_key"),
         "client_cert_password": ("***" if cfg.get("client_cert_password") else None),
         "default_project": cfg.get("default_project"),
+        "server_tz": cfg.get("server_tz"),
         "sources": sources,
         "credential_backend": backend_name(),
         "home": str(cfglib.home_dir()),
@@ -258,6 +259,18 @@ def cmd_config_update(args) -> int:
     elif getattr(args, "default_project", None):
         prof["default_project"] = args.default_project
         changed["default_project"] = args.default_project
+    # 服务器时区（spent_on 的默认口径）
+    if getattr(args, "clear_server_tz", False):
+        prof.pop("server_tz", None)
+        changed["server_tz"] = None
+    elif getattr(args, "server_tz", None):
+        off = tzlib.parse_offset(args.server_tz)
+        if off is None:
+            raise RedmineError("BAD_ARGUMENTS",
+                               f"server_tz 无法解析: {args.server_tz}",
+                               hint="示例：+08:00 / UTC+8 / 8 / -05:00", exit_code=EXIT_USAGE)
+        prof["server_tz"] = tzlib.format_offset(off)
+        changed["server_tz"] = prof["server_tz"]
     # mTLS 客户端证书
     if cc_clear:
         prof.pop("client_cert", None)
@@ -636,6 +649,20 @@ def cmd_doctor(args) -> int:
     add("openssl", "pass" if exe else "warn",
         f"openssl={exe}" if exe else "未找到 openssl：p12 转换与 mtls 一键配置不可用，其余功能不受影响",
         None if exe else "macOS: brew install openssl；Windows: 随 Git for Windows 提供，或装 OpenSSL")
+
+    # 4d. 时区口径：spent_on 用服务器日期，客户端与服务器跨日时会算错一天
+    tzs = tzlib.status(cfg)
+    if not tzs["offset_configured"]:
+        add("timezone", "warn",
+            f"客户端 {tzs['client']['offset']}，服务器时区未记录；查重退回本地日期 {tzs['client']['today']}",
+            "确认一次服务器时区后固定下来：rmx config update --server-tz +08:00")
+    else:
+        same = tzs["same_day"]
+        add("timezone", "pass" if same else "warn",
+            f"客户端 {tzs['client']['offset']} / 服务器 {tzs['server']['offset']}"
+            f"（{tzs['server']['source']}），今天 "
+            f"{'一致 ' + tzs['client']['today'] if same else tzs['client']['today'] + ' vs ' + tzs['server']['today']}",
+            None if same else "两边日期不同：涉及 spent_on 的写入请显式带 --spent-on，避免算到别的天")
 
     # 5. auth
     if client:

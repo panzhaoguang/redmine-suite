@@ -86,6 +86,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - `raw` 默认 200KB 上限：列表按条截断并给 `meta.truncated/total/returned`，dict 超限报 `RESPONSE_TOO_LARGE`；`--max-bytes` 可调，0 不限
 - 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
 - 部门维度：Redmine 没有「部门」字段，部门通常是**群组**。`time list --group <名称|id>` 会取群组成员逐个查同一时间窗再合并去重，`meta` 给 `members/hours_total/group_id`；必须带 `--from/--to` 或 `--spent-on`，否则报 `RANGE_REQUIRED`
+- **时区口径**：`spent_on` 的「今天」按**服务器时区**算，不按客户端。首次确认服务器时区后固定下来：`rmx config update --server-tz +08:00`；随时核对用 `rmx meta timezone`（客户端/服务器各自时区与日期、是否同日）。未配置时按本地日期并在 `doctor` 里 warn；两边不同日时，涉及 `spent_on` 的写入请显式带 `--spent-on`
 - **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/cache/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
 - **项目配置包**：`project info` 一次抓齐基础信息/跟踪器/模块/分类/成员/版本存 `cache-<host>-proj-<id>.json`（1h），`project members`、`project versions` 都读它，不再各自发请求
 - **缓存寿命统一 1 小时**（项目 / 查询 / 群组 / 用户 / 成员 / 枚举同一阈值）：1h 内命中直接省一次请求，超时下次调用自动重取，不需要手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效

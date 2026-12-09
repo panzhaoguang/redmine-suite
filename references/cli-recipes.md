@@ -14,6 +14,7 @@
 - 名称 → id：只取需要的
 - 按部门/群组查耗时
 - 本地缓存与刷新
+- 时区与「服务器今天」
 - 已存查询（自定义 filter）
 - 过滤与格式（--jq / -o）
 - 写入（先 dry-run，再加 --yes）
@@ -129,6 +130,18 @@ RMX --refresh issue list ...        # 单次绕过缓存
 - 文件命名 `cache-<host>-<kind>.json`（项目成员、项目配置包再带 id），结构 `{"v":2,"ts":…,"items":[…]}`，可直接 Read
 - `RMX project update` 成功会清项目缓存；解析失败自动刷新一次，新建项目/查询后立刻可用
 - 缓存只服务名称解析，任何读写仍走服务器；不确定是否最新就 `--refresh`
+
+## 时区与「服务器今天」
+
+```bash
+RMX config update --server-tz +08:00   # 确认一次，写进 config；spent_on 的今天按它算
+RMX meta timezone --md                 # 客户端/服务器时区、各自今天、是否同日
+RMX doctor                             # timezone 项：未配置 warn，跨日 warn
+```
+
+- 来源优先级：`server_tz` 配置 > 24h 内的实测（报工回填的 spent_on）> 本地日期（标 `local-assumed`，不假装确定）
+- 实测只用于校正，前提是报工没显式给 `--spent-on`——那时服务端回填的就是服务器今天
+- 两边不同日时，查重窗口会错一天，写 `spent_on` 一律显式给日期
 
 ## 已存查询（自定义 filter）
 

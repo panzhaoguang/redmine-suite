@@ -143,6 +143,43 @@ class TestConfigAndAuth(unittest.TestCase):
         self.assertIn("python", names)
         self.assertIn("openssl", names)
 
+    def test_meta_timezone_shape(self):
+        """时区口径必须能一眼看出：客户端、服务器、各自今天、是否同日。"""
+        out = parse_out(run_rmx(["meta", "timezone", "--json"], env_extra=online()))
+        d = out["data"]
+        for k in ("client", "server", "same_day"):
+            self.assertIn(k, d)
+        self.assertIn("offset", d["client"])
+        self.assertIn("today", d["client"])
+        self.assertTrue(d["server"]["today_source"] in ("config", "observed", "local-assumed"))
+
+    def test_server_tz_roundtrip(self):
+        """显式配置的服务器时区要被记住，并作为 spent_on 口径来源。"""
+        home = tempfile.mkdtemp(prefix="rmx-tz-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        p = run_rmx(["config", "update", "--server-tz", "UTC+5:30", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(parse_out(p)["data"]["changed"]["server_tz"], "+05:30")
+        d = parse_out(run_rmx(["meta", "timezone", "--json"], env_extra=env))["data"]
+        self.assertEqual(d["server"]["offset"], "+05:30")
+        self.assertEqual(d["server"]["source"], "config")
+        self.assertEqual(d["server"]["today_source"], "config")
+
+    def test_server_tz_negative_offset(self):
+        """-12:00 这种以短横线开头的取值不能被 argparse 当成选项。"""
+        home = tempfile.mkdtemp(prefix="rmx-tz3-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        p = run_rmx(["config", "update", "--server-tz", "-12:00", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(parse_out(p)["data"]["changed"]["server_tz"], "-12:00")
+
+    def test_server_tz_rejects_garbage(self):
+        home = tempfile.mkdtemp(prefix="rmx-tz2-")
+        p = run_rmx(["config", "update", "--server-tz", "Mars/Base", "--json"],
+                    env_extra={**online(), "REDMINE_SUITE_HOME": home})
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "BAD_ARGUMENTS")
+
     def test_gbk_console_does_not_crash(self):
         """Windows cp936 控制台下输出 emoji/❗ 不得抛 UnicodeEncodeError。"""
         p = run_rmx(["query", "list", "--json"], env_extra={**online(), "PYTHONIOENCODING": "gbk"})

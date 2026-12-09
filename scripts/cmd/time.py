@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib import audit, config as cfglib, errors as errmod, jq as jqlib, num, output
-from lib import resolve as resolvelib
+from lib import resolve as resolvelib, tz as tzlib
 from lib.client import RedmineClient
 from lib.errors import EXIT_CONFIRM, RedmineError
 from lib.secrets import backend_name, remove_credential, save_credential
@@ -174,7 +174,7 @@ def cmd_time_log(args) -> int:
     path = "/time_entries.json"
     payload = {"time_entry": te}
     if getattr(args, "dedupe", False):
-        dup = _find_duplicate_time_entry(client, te)
+        dup = _find_duplicate_time_entry(client, te, cfg)
         if dup:
             emit(args, {"skipped": True, "reason": "ALREADY_LOGGED",
                         "existing": {"id": dup.get("id"), "hours": dup.get("hours"),
@@ -195,6 +195,9 @@ def cmd_time_log(args) -> int:
     data = client.request("POST", path, body=payload)
     audit_call(args, client, "POST", path, t0=t0)
     created = (data or {}).get("time_entry", {})
+    # 未显式指定日期时，服务端回填的 spent_on 就是「服务器今天」，记下来供查重与体检使用
+    if not te.get("spent_on") and created.get("spent_on"):
+        tzlib.record_observed(created["spent_on"], source="time-log")
     emit(args, {"id": created.get("id"), "hours": created.get("hours"),
                 "spent_on": created.get("spent_on")})
     return EXIT_OK
@@ -238,7 +241,7 @@ def _time_log_batch(args) -> int:
     results, t0 = [], time.time()
     for i, te in enumerate(plan):
         if dedupe:
-            dup = _find_duplicate_time_entry(client, te)
+            dup = _find_duplicate_time_entry(client, te, cfg)
             if dup:
                 results.append({"index": i, "skipped": True, "existing_id": dup.get("id")})
                 continue
@@ -260,9 +263,16 @@ def _time_log_batch(args) -> int:
                            hint="看 data 里的 code/message；失败的可以修正后单独重试",
                            exit_code=errmod.EXIT_INVALID)
     return EXIT_OK
-def _find_duplicate_time_entry(client, te):
+def _find_duplicate_time_entry(client, te, cfg):
     """同人 + 同日 + 同工时 +（同活动或同备注）视为重复，用于重试幂等。"""
-    params = {"spent_on": te.get("spent_on") or date.today().isoformat(), "limit": 100}
+    if te.get("spent_on"):
+        day = te["spent_on"]
+    else:
+        # 用服务器「今天」而不是客户端本地日期：跨时区时两者可能差一天，
+        # 差一天会让查重窗口错位，进而重复写入。
+        day, _src = tzlib.server_today(cfg or {})
+        day = day.isoformat() if hasattr(day, "isoformat") else str(day)
+    params = {"spent_on": day, "limit": 100}
     if te.get("issue_id"):
         params["issue_id"] = te["issue_id"]
     elif te.get("project_id"):

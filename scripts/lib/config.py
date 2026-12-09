@@ -24,7 +24,9 @@ AUDIT_FILE = "audit.log"
 VALID_CONFIG_KEYS = {"url", "ca_bundle", "verify_tls", "default_project",
                      "default_tracker", "default_version", "default_activity",
                      # mTLS 客户端证书（路径为非敏感项，密码走保险箱/环境变量，不进 config.json）
-                     "client_cert", "client_key", "client_cert_password"}
+                     "client_cert", "client_key", "client_cert_password",
+                     # 服务器时区（spent_on 的默认口径）：'+08:00' / 'UTC+8' / '8'
+                     "server_tz"}
 
 
 def home_dir() -> Path:
@@ -98,11 +100,12 @@ def load_profile(name: str | None = None) -> dict:
         "client_key": None,
         "client_cert_password": None,
         "default_project": cfg_file.get("default_project"),
+        "server_tz": cfg_file.get("server_tz"),
     }
 
     # layer3: config.json（最低）。注意：client_cert_password 属敏感项，
     # 只允许走保险箱（layer2）或环境变量（layer1），绝不从 config.json 明文读取。
-    for k in ("url", "ca_bundle", "verify_tls", "client_cert", "client_key"):
+    for k in ("url", "ca_bundle", "verify_tls", "client_cert", "client_key", "server_tz"):
         if k in cfg_file:
             merged[k] = cfg_file[k]
             sources[k] = "file"
@@ -163,6 +166,11 @@ def validate_profile(cfg: dict, need_key: bool = True) -> list[str]:
             problems.append(f"ca_bundle 文件不存在: {ca}")
         elif not os.access(p, os.R_OK):
             problems.append(f"ca_bundle 文件无读取权限: {ca}")
+    tz = cfg.get("server_tz")
+    if tz:
+        from lib import tz as tzlib
+        if tzlib.parse_offset(tz) is None:
+            problems.append(f"server_tz 无法解析: {tz}（示例：+08:00 / UTC+8 / 8）")
     if cfg.get("verify_tls") is False and (cfg.get("url") or "").startswith("https://"):
         problems.append("TLS 校验已关闭（verify_tls=false），存在中间人风险，建议尽快恢复。")
     # mTLS 客户端证书
