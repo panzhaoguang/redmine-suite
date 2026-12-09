@@ -30,9 +30,18 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from lib import num  # noqa: E402
 
 
-def udir(home, *parts):
-    """某个身份（默认 default）的私有目录：<home>/users/default/<parts>。"""
-    return Path(home) / "users" / "default" / Path(*parts) if parts else Path(home) / "users" / "default"
+def site_dir(home):
+    """企业目录：URL 决定 slug（测试里就是 127-0-0-1-8989）。"""
+    slug = "".join(ch if ch.isalnum() else "-" for ch in BASE.split("://", 1)[-1].rstrip("/"))
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    return Path(home) / "sites" / slug.strip("-")
+
+
+def udir(home, *parts, profile="default"):
+    """某用户目录：<home>/sites/<企业>/users/<profile>/<parts>。"""
+    base = site_dir(home) / "users" / profile
+    return base / Path(*parts) if parts else base
 
 
 def run_rmx(args, env_extra=None, stdin=None):
@@ -263,7 +272,7 @@ class TestInstanceRules(unittest.TestCase):
         self.assertEqual(out["agent_ttl_days"], 7)
         # 数据落在 cache 目录，没有 profile.json 副本
         self.assertFalse((Path(home) / "profile.json").exists())
-        cf = next(udir(home, "cache").glob("cache-*-custom_field.json"))
+        cf = next((site_dir(home) / "cache").glob("cache-*-custom_field.json"))
         raw = json.loads(cf.read_text(encoding="utf-8"))
         raw["ts"] = int(time.time()) - 8 * 86400
         cf.write_text(json.dumps(raw), encoding="utf-8")
@@ -1453,26 +1462,53 @@ class TestBuildVersionSync(unittest.TestCase):
             self.assertFalse(mod.sync_skill_version(mod.version()))
 
 
+class TestLayoutTwoLevels(unittest.TestCase):
+    """目录两级：先企业（sites/<slug>），再用户（users/<login>）；证书属于企业。"""
+
+    def test_init_creates_site_then_user(self):
+        home = tempfile.mkdtemp(prefix="rmx-layout-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        p = run_rmx(["config", "init", "--url", BASE, "--api-key-stdin", "--json"],
+                    env_extra=env, stdin="k" * 20 + "\n")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        site = site_dir(home)
+        self.assertTrue((site / "certs").is_dir(), "证书目录应挂在企业下")
+        self.assertTrue((site / "users" / "default" / "secrets.dat").is_file())
+        self.assertFalse((Path(home) / "users").exists(), "根目录不再直接放 users/")
+
+    def test_instance_cache_shared_account_cache_isolated(self):
+        home = tempfile.mkdtemp(prefix="rmx-split-")
+        env = {**online(), "REDMINE_SUITE_HOME": home}
+        run_rmx(["meta", "statuses", "--refresh", "--json"], env_extra=env)
+        run_rmx(["resolve", "project", "x", "--json"], env_extra=env)
+        self.assertTrue(list((site_dir(home) / "cache").glob("cache-*-status.json")))
+        self.assertTrue(list(udir(home, "cache").glob("cache-*-project.json")))
+
+
 class TestMultiIdentity(unittest.TestCase):
     """一个 agent 替多人干活：凭据/缓存/个人规则/审计按身份分开存。"""
 
     def test_data_dirs_are_per_profile(self):
         home = tempfile.mkdtemp(prefix="rmx-multi-")
-        alice = udir(home, "cache")   # 只是确认辅助函数指向 users/default
-        self.assertEqual(alice, Path(home) / "users" / "default" / "cache")
+        self.assertEqual(udir(home, "cache"), site_dir(home) / "users" / "default" / "cache")
         env_a = {**online(), "REDMINE_SUITE_HOME": home}
         env_b = {**online(), "REDMINE_SUITE_HOME": home}
         p = run_rmx(["meta", "statuses", "--refresh", "--profile", "alice", "--json"], env_extra=env_a)
         self.assertEqual(p.returncode, 0, p.stderr)
-        p = run_rmx(["meta", "statuses", "--refresh", "--profile", "bob", "--json"], env_extra=env_b)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        a_cache = Path(home) / "users" / "alice" / "cache"
-        b_cache = Path(home) / "users" / "bob" / "cache"
-        self.assertTrue(list(a_cache.glob("cache-*-status.json")))
-        self.assertTrue(list(b_cache.glob("cache-*-status.json")))
+        run_rmx(["resolve", "project", "随便一个名字", "--profile", "alice", "--json"],
+                env_extra=env_a)     # 无论命中与否都会把项目缓存写到该用户目录
+        run_rmx(["resolve", "project", "随便一个名字", "--profile", "bob", "--json"],
+                env_extra=env_b)
+        # 企业级枚举：一份，放企业目录
+        self.assertTrue(list((site_dir(home) / "cache").glob("cache-*-status.json")))
+        # 账号相关：各人一份
+        self.assertTrue(list(udir(home, "cache", profile="alice").glob("cache-*-project.json")))
+        self.assertTrue(list(udir(home, "cache", profile="bob").glob("cache-*-project.json")))
+        # 账号级缓存不该跑到企业目录里去
+        self.assertFalse(list((site_dir(home) / "cache").glob("cache-*-project.json")))
         # 两个身份各写自己的审计，且每行带 profile
         for name in ("alice", "bob"):
-            log = Path(home) / "users" / name / "audit.log"
+            log = udir(home, "audit.log", profile=name)
             self.assertTrue(log.is_file(), f"{name} 应有独立审计")
             entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual(entry["profile"], name)
@@ -1497,28 +1533,31 @@ class TestMultiIdentity(unittest.TestCase):
         env = {"REDMINE_SUITE_HOME": home, "REDMINE_URL": "", "REDMINE_API_KEY": ""}
         p = run_rmx(["config", "show", "--json"], env_extra=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        d = Path(home) / "users" / "default"
+        d = udir(home)
         self.assertTrue((d / "secrets.dat").is_file())
-        self.assertTrue((d / "cache" / "cache-h-status.json").is_file())
+        self.assertTrue((site_dir(home) / "cache" / "cache-h-status.json").is_file(),
+                        "实例级枚举应上提到企业目录")
         self.assertTrue((d / "rules.personal.json").is_file())
         self.assertTrue((d / "audit.log").is_file())
         # 原件改名保留
-        self.assertTrue((Path(home) / "secrets.dat.pre-2.18.bak").is_file())
+        self.assertTrue((Path(home) / "secrets.dat.pre-2.19.bak").is_file())
         self.assertFalse((Path(home) / "secrets.dat").exists())
-        self.assertTrue((Path(home) / "users" / ".migration-2.18.json").is_file())
+        self.assertTrue((Path(home) / ".migration-2.19.json").is_file())
         # 迁移后仍能读到 Key（末 4 位）
         self.assertTrue(parse_out(p)["data"]["api_key"].endswith("7890"))
         # 证书绝对路径必须跟着搬，否则 mTLS 下次直接找不到文件
         cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["profiles"]["default"]["client_cert"],
-                         str(d / "certs" / "client.pem"))
-        self.assertTrue((Path(home) / "certs.pre-2.18.bak" / "client.pem").is_file())
+                         str(site_dir(home) / "certs" / "client.pem"))
+        self.assertTrue((site_dir(home) / "certs" / "client.pem").is_file())
+        self.assertFalse((d / "certs").exists(), "证书应上提到企业目录，用户目录不留副本")
 
     def test_client_cert_password_survives_file_backend(self):
         """file 后端 2.17 丢了 client_cert_password，这里锁住往返。"""
         home = tempfile.mkdtemp(prefix="rmx-ccp-")
         old = os.environ.get("REDMINE_SUITE_HOME")
         os.environ["REDMINE_SUITE_HOME"] = home
+        os.environ["REDMINE_URL"] = BASE
         try:
             from lib import secrets as seclib
             seclib.save_credential("default", BASE, "k" * 20,
@@ -1529,12 +1568,13 @@ class TestMultiIdentity(unittest.TestCase):
             # 空串 = 显式清除
             seclib.save_credential("default", BASE, "k" * 20, client_cert_password="")
             self.assertNotIn("client_cert_password", seclib.load_credential("default"))
-            self.assertTrue((Path(home) / "users" / "default" / "secrets.dat").is_file())
+            self.assertTrue((udir(home, "secrets.dat", profile="default")).is_file())
         finally:
             if old is None:
                 os.environ.pop("REDMINE_SUITE_HOME", None)
             else:
                 os.environ["REDMINE_SUITE_HOME"] = old
+            os.environ.pop("REDMINE_URL", None)
 
 
 if __name__ == "__main__":

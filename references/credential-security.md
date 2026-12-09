@@ -64,25 +64,29 @@ audit.log       审计（0600），超 5MB 自动轮转为 audit.log.1（只留�
 | key 泄漏到日志/聊天 | mask() + 审计脱敏 |
 | 凭据目录被云盘同步 | Windows 默认 LOCALAPPDATA；REDMINE_SUITE_HOME 可再挪 |
 
-## 多人共用一台机（2.18.0 起）
+## 多企业 / 多用户（2.19.0 起，两级目录）
 
-每个身份一套目录，凭据不混：
+先企业、再用户：一个 Redmine 网址是一个企业，同一企业的证书与实例枚举共用，用户之间互不可见。
 
 ```
 ~/.redmine-suite/
-  config.json                  ← 所有身份的非敏感配置（profiles.<名字>.url 等）
-  rules.json                   ← 企业规则（实例级，共用）
-  identities.md                ← agent 自己记的「默认身份」，rmx 不读（可选）
-  users/
-    default/secrets.dat        ← 该身份的 Key（0600；Win DPAPI / mac Keychain 加密）
-    default/cache/             ← 该身份的枚举/项目/成员/工作流观测缓存
-    default/certs/             ← 该身份的 mTLS 证书
-    default/rules.personal.json← 该身份的个人规则
-    default/audit.log          ← 该身份的审计（每行带 profile）
-    zhangsan/...
+  config.json                     ← profiles.<name>={url,...}（非敏感，所有人的地址都在这）
+  rules.json                      ← 企业规则（当前实例；换企业再改）
+  sites/
+    tsysmart-com-8080-redmine/    ← 企业（由网址折成；换实例就多一个目录）
+      certs/client.pem            ← 该企业共用证书（CA / mTLS 客户端证书）
+      cache/cache-<host>-status.json        ← 实例级枚举：状态/跟踪器/优先级/活动/自定义字段
+      users/
+        panzhaoguang/             ← 用户（建议用 login 命名）
+          secrets.dat             ← 该用户的 API Key（0600；Win DPAPI / mac Keychain 加密）
+          cache/                  ← 账号级缓存：查询/角色/项目/人员/成员/工作流观测
+          rules.personal.json     ← 该用户的个人规则
+          audit.log               ← 该用户的审计（每行带 profile）
+        lisi/...
 ```
 
-- 升级自 2.17.x：首次运行自动把根目录的 `secrets.dat`/`cache`/`certs`/`rules.personal.json`/`audit.log` **复制**进 `users/default/`，解密验证通过后才把原件改名 `*.pre-2.18.bak` 保留；验证失败会撤回并继续用旧位置，只告警不阻塞
-- Linux/无凭据库时仍是**明文 JSON + 0600**，只是每个身份一个文件；要更强的隔离，用独立 OS 账号或独立 `REDMINE_SUITE_HOME`
-- 换身份不改 Key、不改文件：命令带 `--profile <名字>` 即可；`--as` 是管理员代查，不是换身份
-- 删身份：`RMX config rm --profile <名字>` 只删配置文件与保险箱条目，`users/<名字>/` 里的缓存/审计会留下，需要时手工删
+- 升级自 2.17/2.18：首次运行自动搬迁，**验证凭据仍能解密**才把旧位置改名 `*.pre-2.18.bak → *.pre-2.19.bak` 保留；失败搬回去继续用旧路径
+- 实例级枚举缓存会从用户目录上提到企业目录（多人只留一份）；证书同理，`config.json` 里的 `client_cert`/`client_key`/`ca_bundle` 绝对路径会一起改写
+- Linux/无凭据库时仍是**明文 JSON + 0600**，每人一个文件；要更强隔离用独立 OS 账号或独立 `REDMINE_SUITE_HOME`
+- 换身份不改文件：命令带 `--profile <login>`；`--as` 是管理员代查，不是换身份
+- 删身份：`RMX config rm --profile <名字>` 只删配置与保险箱条目，`sites/<企业>/users/<名字>/` 的缓存/审计会留下，需要时手工删

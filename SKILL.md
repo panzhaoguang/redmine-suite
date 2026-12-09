@@ -1,6 +1,6 @@
 ---
 name: redmine-suite
-version: 2.18.0
+version: 2.19.0
 description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）：认证与证书（API Key、自签 CA、mTLS 客户端证书）、项目查询与基本信息/成员/版本维护、问题查询/新建/修改/流转/关闭/指派/备注/子任务/附件、耗时查询/登记/修改/删除、全局搜索、wiki 读写，参数支持 id 或名称。当用户提到 Redmine，或需要查/建项目、处理 issue、记录或核对工时、上传下载附件、改问题状态、搜索或编辑 wiki 页面时使用。"
 ---
 
@@ -21,7 +21,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 目标版本：Redmine **6.x 实测**；5.x 的 `queries`/部分集合接口未验证，4.x 未验证
 - 权限：管理员可用全部功能；普通账号少了「用户名单」与部分成员接口，`resolve user` 会自动退回项目成员
 - 运行时目录默认 `~/.redmine-suite`（Windows 为 `%LOCALAPPDATA%\redmine-suite`），只读环境用 `REDMINE_SUITE_HOME` 指到可写目录
-- **身份由 agent 决定，rmx 只认 `--profile`**（不替调用方记默认身份）。每条命令显式带 `--profile <名字>`，不带就是 `default`。多人共用时每人一套目录 `~/.redmine-suite/users/<profile>/`（凭据/缓存/个人规则/审计），互不可见；2.17.x 旧布局首次运行自动迁移，原件改名 `*.pre-2.18.bak` 保留
+- **身份由 agent 决定，rmx 只认 `--profile`**（不替调用方记默认身份）。每条命令显式带 `--profile <login>`，不带就是 `default`。目录两级：`~/.redmine-suite/sites/<企业>/users/<login>/`——企业（一个 Redmine 网址）共用证书与实例枚举，用户之间凭据/账号级缓存/个人规则/审计各自独立；旧布局首次运行自动迁移，原件改名 `*.pre-2.19.bak` 保留
 - 落地自检：`RMX doctor` 逐项报 python / config / credential / dns / tls / client_cert / openssl / rules / profile / timezone / auth / permission / api_enabled / version / clock / proxy（0 fail 才算通）
 
 本版本保留**基础操作**及全部有原生 REST 端点的操作：认证与证书、项目查询/改基本信息/成员/版本、问题查改建、状态流转、子任务、耗时查记改、枚举、raw 兜底。纯客户端聚合类（报表、日报周报、任务树、负载、耗时汇总、常用项目偏好）不包含；批量报工/批量流转属基础操作，保留。
@@ -77,7 +77,7 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 2. 写入（Key 走管道，永不进命令行）：`echo <KEY> | RMX config init --url https://<地址> --api-key-stdin`
 3. 自检：`RMX doctor`；只看身份用 `RMX me`。
 4. 换地址/Key/CA/客户端证书：`RMX config update [--url ... | --ca-bundle ...]`，Key 同走 `--api-key-stdin`。
-5. **换人（多身份）**：每个身份各配一次 `RMX config init --profile <名字> --url ... --api-key-stdin`；之后所有命令显式带 `--profile <名字>`，随时切、无需重新登录。`RMX config profiles` 看在册身份，`RMX config show --profile <名字>` 看该身份指向哪个实例与目录。删掉某人：`RMX config rm --profile <名字>`。
+5. **换人（多身份）**：每个身份各配一次 `RMX config init --profile <名字> --url ... --api-key-stdin`；之后所有命令显式带 `--profile <名字>`，随时切、无需重新登录。`RMX config profiles` 看在册身份，`RMX config show --profile <名字>` 看该身份指向哪个实例与目录（`data_dir`）。profile 名建议直接用 login，目录就是 `sites/<企业>/users/<login>/`。删掉某人：`RMX config rm --profile <名字>`。
    `--as <login>` 是**代查**（管理员专用，服务端可能静默忽略），不是换身份；换身份只认 `--profile`。
    默认身份由 **agent 自己记**：新会话先读 `~/.redmine-suite/identities.md`（若存在），首行 `default: <profile>` 就是默认；没有该文件或用户当场指定别人，就先问一句再用，并把结论写回该文件。rmx 不读这个文件。
 6. mTLS（服务端报 `400 No required SSL certificate was sent` 才需要）：`RMX mtls <user.p12> --yes` 一步完成 p12→PEM→挂载→验证；加密私钥加 `--pass-stdin`。只转格式可用 `RMX cert from-p12`。
@@ -93,9 +93,9 @@ description: "Redmine 6.x 命令行工具（纯 Python 标准库、零依赖）�
 - 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
 - 部门维度：Redmine 没有「部门」字段，部门通常是**群组**。`time list --group <名称|id>` 会取群组成员逐个查同一时间窗再合并去重，`meta` 给 `members/hours_total/group_id`；必须带 `--from/--to` 或 `--spent-on`，否则报 `RANGE_REQUIRED`
 - **时区口径**：`spent_on` 的「今天」按**服务器时区**算，不按客户端。首次确认服务器时区后固定下来：`rmx config update --server-tz +08:00`；随时核对用 `rmx meta timezone`（客户端/服务器各自时区与日期、是否同日）。未配置时按本地日期并在 `doctor` 里 warn；两边不同日时，涉及 `spent_on` 的写入请显式带 `--spent-on`
-- **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/users/<profile>/cache/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
-- **本地缓存（一份文件，两种用法）**：状态/类型/优先级/活动/自定义字段/已存查询/角色/项目/人员/成员全在 `~/.redmine-suite/users/<profile>/cache/cache-<host>-<kind>.json`（按身份分目录：角色/查询/成员本就随账号可见性变，混放会串）。rmx 自己取数**统一 1 小时**过期；Agent 直接 Read 的可接受天数由 `config update --agent-cache-days`（默认 7）决定，rmx 只报年龄不拦。判断「该填什么」先 `RMX profile show --md`（聚合摘要 + 必填自定义字段及其取值含义）
-- **规则分层**：企业层 `rules.json`（实例级共用）+ 个人层 `users/<profile>/rules.personal.json`（按身份），后者 `extra_require` 追加 / `require` 替换 / `limits` 覆盖 / `defaults.activity` 补默认；同一状态可按跟踪器细分（`transitions.<状态>.trackers.<跟踪器>.require`，`*` 兜底）；`rules show` 会把规则引用的状态名/跟踪器/字段 id 与缓存对一遍
+- **名单类信息不进对话**：项目/查询/群组/用户/枚举一律留在本机 `~/.redmine-suite/sites/<企业>/{cache,users/<login>/cache}/`，回答里只给结论或 id，**禁止把整表贴进上下文**。要 id 用 `RMX resolve <project|user|group|query> <名称>`（只回 `{kind,id,name}`）；要细节再 `show`
+- **本地缓存（一份文件，两种用法）**：状态/跟踪器/优先级/活动/自定义字段在**企业目录** `sites/<企业>/cache/`（同一实例所有人相同，共用一份）；已存查询/角色/项目/人员/成员/工作流观测在该用户的 `sites/<企业>/users/<login>/cache/`（本就随账号可见性变，混放会串）。rmx 自己取数**统一 1 小时**过期；Agent 直接 Read 的可接受天数由 `config update --agent-cache-days`（默认 7）决定，rmx 只报年龄不拦。判断「该填什么」先 `RMX profile show --md`（聚合摘要 + 必填自定义字段及其取值含义）
+- **规则分层**：企业层 `rules.json`（实例级共用）+ 个人层 `sites/<企业>/users/<login>/rules.personal.json`（按身份），后者 `extra_require` 追加 / `require` 替换 / `limits` 覆盖 / `defaults.activity` 补默认；同一状态可按跟踪器细分（`transitions.<状态>.trackers.<跟踪器>.require`，`*` 兜底）；`rules show` 会把规则引用的状态名/跟踪器/字段 id 与缓存对一遍
 - **工作流**：没有 REST 端点（`/workflows.json` 403），改为观测式缓存 `wf-<host>.json`——每次流转取到的 `allowed_statuses` 记成「跟踪器+当前状态 → 可去状态」，用 `RMX meta workflow --md` 查看
 - **项目配置包**：`project info` 一次抓齐基础信息/跟踪器/模块/分类/成员/版本存 `cache-<host>-proj-<id>.json`（1h），`project members`、`project versions` 都读它，不再各自发请求
 - **rmx 取数阈值统一 1 小时**（项目/查询/群组/用户/成员/枚举/字段同一阈值）：1h 内命中省一次请求，超时下次调用自动重取，不必手动 `--refresh`。文件结构 `{"v":2,"ts":时间戳,"items":[...]}`，结构升级自动失效

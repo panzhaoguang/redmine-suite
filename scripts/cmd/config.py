@@ -442,7 +442,7 @@ def cmd_cert_from_p12(args) -> int:
         raise RedmineError("P12_NOT_FOUND", f"p12 文件不存在: {args.p12}",
                            exit_code=EXIT_USAGE)
     out_path = (Path(os.path.expanduser(args.out))
-                if args.out else cfglib.ensure_dirs() / "certs" / "client.pem")
+                if args.out else cfglib.profile_site(args.profile) / cfglib.CERTS_DIR / "client.pem")
     password_stdin = None
     if args.pass_stdin:
         password_stdin = sys.stdin.readline().rstrip("\r\n").encode("utf-8") or b"\n"
@@ -478,7 +478,7 @@ def cmd_mtls_setup(args) -> int:
         raise RedmineError("P12_NOT_FOUND", f"p12 文件不存在: {args.p12}",
                            exit_code=EXIT_USAGE)
     out_path = (Path(os.path.expanduser(args.out))
-                if args.out else cfglib.ensure_dirs() / "certs" / "client.pem")
+                if args.out else cfglib.profile_site(args.profile) / cfglib.CERTS_DIR / "client.pem")
     if getattr(args, "dry_run", False):
         emit(args, {"dry_run": True, "plan": {
             "profile": profile, "p12": str(p12), "pem": str(out_path),

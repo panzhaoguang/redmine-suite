@@ -23,7 +23,10 @@ SECRETS_FILE = "secrets.dat"
 CERTS_DIR = "certs"
 CACHE_DIR = "cache"
 AUDIT_FILE = "audit.log"
-USERS_DIR = "users"          # 每个 profile 一个子目录：secrets / cache / certs / 个人规则 / 审计
+SITES_DIR = "sites"          # 第一级：企业（一个 Redmine 网址 = 一个企业）
+USERS_DIR = "users"          # 第二级：该企业下的用户（按 login 分目录）
+# 目录结构：<home>/sites/<企业>/certs|rules.json|cache(实例级枚举)
+#                  /users/<login>/{secrets.dat, cache, rules.personal.json, audit.log}
 
 VALID_CONFIG_KEYS = {"url", "ca_bundle", "verify_tls", "default_project",
                      "default_tracker", "default_version", "default_activity",
@@ -52,13 +55,59 @@ def ensure_dirs() -> Path:
     return root
 
 
-def users_root() -> Path:
-    return home_dir() / USERS_DIR
+def sites_root() -> Path:
+    return home_dir() / SITES_DIR
+
+
+def site_slug(url: str | None) -> str:
+    """把 Redmine 网址折成目录名：https://tsysmart.com:8080/redmine → tsysmart-com-8080-redmine。"""
+    raw = (url or "").strip().lower()
+    raw = raw.split("://", 1)[-1]
+    raw = raw.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    slug = "".join(ch if ch.isalnum() else "-" for ch in raw)
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    slug = slug.strip("-")
+    return slug or "_unbound"
+
+
+def site_dir(url: str | None) -> Path:
+    """某个企业的目录：<home>/sites/<slug>/。"""
+    return sites_root() / site_slug(url)
+
+
+def profile_url(profile: str) -> str | None:
+    """该身份对应的 Redmine 地址：环境变量 > config.json（不读保险箱，避免路径递归）。"""
+    env = os.environ.get("REDMINE_URL")
+    if env and env.strip():
+        return env.strip()
+    cfg = (_load_config_file().get("profiles") or {}).get(profile) or {}
+    url = cfg.get("url")
+    return url if isinstance(url, str) and url.strip() else None
+
+
+def profile_site(profile: str) -> Path:
+    """该身份所属企业的目录。
+
+    config.json 里没有 url 时（如 rules init --offline 之前），去已存在的
+    sites/*/users/<profile>/ 里找；都找不到就先放到 sites/_unbound/，
+    等配置补上 url 后迁移函数会把它挪到正确的企业目录。
+    """
+    url = profile_url(profile)
+    if url:
+        return site_dir(url)
+    try:
+        for d in sites_root().iterdir():
+            if (d / USERS_DIR / profile).is_dir():
+                return d
+    except OSError:
+        pass
+    return sites_root() / "_unbound"
 
 
 def profile_dir(profile: str) -> Path:
-    """某个身份的数据目录：<home>/users/<profile>/。"""
-    return users_root() / profile
+    """某个身份的数据目录：<home>/sites/<企业>/users/<login>/。"""
+    return profile_site(profile) / USERS_DIR / profile
 
 
 def profile_file(profile: str, name: str) -> Path:
@@ -70,9 +119,10 @@ def profile_file(profile: str, name: str) -> Path:
     per = profile_dir(profile) / name
     if per.exists():
         return per
-    legacy = home_dir() / name
-    if profile == "default" and legacy.exists():
-        return legacy
+    # 兼容：2.18 的 <home>/users/<p>/、2.17 的 <home>/<file>，迁移前仍能读到
+    for legacy in (home_dir() / USERS_DIR / profile / name, home_dir() / name):
+        if legacy.exists():
+            return legacy
     return per
 
 
@@ -80,19 +130,20 @@ _MIGRATING = False
 
 
 def ensure_layout(profile: str) -> Path:
-    """准备某个身份的数据目录，并在首次运行时迁移 2.17.x 的旧布局。"""
+    """准备「企业 → 用户」两级目录，并在首次运行时迁移旧布局。"""
     global _MIGRATING
     d = profile_dir(profile)
     home_dir().mkdir(parents=True, exist_ok=True)
-    for sub in (CERTS_DIR, CACHE_DIR):
-        (d / sub).mkdir(parents=True, exist_ok=True)
+    (d / CACHE_DIR).mkdir(parents=True, exist_ok=True)
+    (profile_site(profile) / CERTS_DIR).mkdir(parents=True, exist_ok=True)
+    (profile_site(profile) / CACHE_DIR).mkdir(parents=True, exist_ok=True)
     d.mkdir(parents=True, exist_ok=True)
     if _MIGRATING:
         return d
     try:
         from . import migrate
         _MIGRATING = True
-        migrate.maybe_migrate(profile)
+        migrate.maybe_migrate(profile)      # 2.17/2.18 → 2.19（企业 → 用户）
     except Exception as e:      # 迁移失败不挡主流程，但必须让人知道
         print(f"警告: 数据目录迁移未完成: {e}", file=sys.stderr)
     finally:
@@ -129,11 +180,12 @@ def save_config_file(data: dict) -> None:
 def list_profiles() -> list[str]:
     data = _load_config_file()
     profiles = list(data.get("profiles", {}).keys())
-    # 只在 users/ 下有目录（凭据或缓存）的身份也算已存在
+    # sites/*/users/<login>/ 下已有目录（凭据或缓存）的身份也算已存在
     try:
-        for d in sorted(users_root().iterdir()):
-            if d.is_dir() and d.name not in profiles:
-                profiles.append(d.name)
+        for site in sorted(sites_root().iterdir()):
+            for d in sorted((site / USERS_DIR).iterdir()):
+                if d.is_dir() and d.name not in profiles:
+                    profiles.append(d.name)
     except OSError:
         pass
     vault_env = os.environ.get("REDMINE_PROFILE")

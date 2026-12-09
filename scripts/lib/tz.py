@@ -66,9 +66,9 @@ def client_info() -> dict:
 
 
 def _state_path() -> Path:
-    """时区观测跟着身份走（<home>/users/<profile>/cache/），目录不存在时自建。"""
+    """服务器时区属于企业（同一台 Redmine 只有一个月时区），放企业目录。"""
     from lib import config as cfglib
-    d = cfglib.profile_dir(cfglib.resolve_profile()) / cfglib.CACHE_DIR
+    d = cfglib.profile_site(cfglib.resolve_profile()) / cfglib.CACHE_DIR
     d.mkdir(parents=True, exist_ok=True)
     return d / TZ_CACHE
 

@@ -96,22 +96,29 @@ def _home() -> Path:
     return Path(os.environ.get("REDMINE_SUITE_HOME") or (Path.home() / ".redmine-suite"))
 
 
-def _cache_dir_for(client) -> Path:
-    """缓存落在「当前身份」的目录：<home>/users/<profile>/cache/。
+# 企业级（同一 Redmine 上的所有人看到的一样）；其余都按账号隔离
+SITE_KINDS = ("status", "tracker", "priority", "activity", "custom_field")
 
-    一个 agent 替多人干活时，角色/已存查询/项目/成员都是按账号可见性返回的，
-    混在一个目录里 A 的缓存会被 B 读到。
+
+def _cache_dir_for(client, kind: str | None = None) -> Path:
+    """缓存目录：企业级枚举放 <home>/sites/<企业>/cache/，账号相关放该用户的 cache/。
+
+    角色/已存查询/项目/成员是「按账号可见性」返回的，混放会让 A 的缓存被 B 读到；
+    状态/跟踪器/优先级/活动/自定义字段是实例配置，所有用户相同，没必要各存一份。
     """
     from . import config as cfglib
     profile = getattr(client, "profile", None) or cfglib.resolve_profile()
-    d = cfglib.profile_dir(profile) / cfglib.CACHE_DIR
+    if kind in SITE_KINDS:
+        d = cfglib.profile_site(profile) / cfglib.CACHE_DIR
+    else:
+        d = cfglib.profile_dir(profile) / cfglib.CACHE_DIR
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def _cache_file(client, kind: str) -> Path:
     slug = (getattr(client, "base_url", "") or "").replace("/", "_").replace(":", "_")
-    return _cache_dir_for(client) / f"cache-{slug}-{kind}.json"
+    return _cache_dir_for(client, kind) / f"cache-{slug}-{kind}.json"
 
 
 def _load_cached(client, kind: str) -> list | None:
