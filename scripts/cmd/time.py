@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
 """rmx cmd/time.py — 耗时：list（含按群组）/log（含批量）/update。
-
-本文件由 AI 拆分生成（2.13.2 结构化整改），逻辑未改，需人工复核。
 """
 
 from __future__ import annotations
@@ -323,7 +321,6 @@ def _daily_hours(client, cfg, day, include_id=None) -> float:
         total += num.parse_hours(e.get("hours")) or 0.0
     return total
 
-
 def _warn_daily_limit(rules, day: str, existing: float, adding: float) -> list[str]:
     """超过企业单日上限只提醒，不阻断（真实存在的加班要能记）。"""
     limit = ruleslib.daily_limit(rules)
@@ -333,7 +330,6 @@ def _warn_daily_limit(rules, day: str, existing: float, adding: float) -> list[s
         return [f"当天已记 {existing:g}h，再加 {adding:g}h 共 {existing + adding:g}h，"
                 f"超过企业单日上限 {limit:g}h；确认无误可继续提交"]
     return []
-
 
 def _check_time_rules(te: dict) -> None:
     """按 rules.json 做本地必填预校验，避免发出注定 422 的请求。"""
@@ -350,7 +346,6 @@ def _check_time_rules(te: dict) -> None:
             f"本实例要求工时必填：{'、'.join(missing)}（当前缺失）",
             hint=f"补齐后重试；规则来自 {ruleslib.path()}，可由管理员修改",
             exit_code=errmod.EXIT_INVALID)
-
 
 def _find_duplicate_time_entry(client, te, cfg):
     """同人 + 同日 + 同工时 +（同活动或同备注）视为重复，用于重试幂等。"""

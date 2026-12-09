@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
 """rmx cmd/project.py — 身份与项目：me、project list/show/info/update/members/versions。
-
-本文件由 AI 拆分生成（2.13.2 结构化整改），逻辑未改，需人工复核。
 """
 
 from __future__ import annotations

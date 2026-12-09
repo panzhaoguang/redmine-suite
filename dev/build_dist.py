@@ -13,8 +13,6 @@
     redmine-suite/LICENSE          （如存在）
     redmine-suite/scripts/**
     redmine-suite/references/**
-
-本文件由 AI 生成（2.13.5 上市准备），需人工复核。
 """
 from __future__ import annotations
 
@@ -35,14 +33,12 @@ INCLUDE_FILES = ("SKILL.md", "_meta.json", "LICENSE", "LICENSE.txt")
 EXCLUDE_NAMES = {"__pycache__", "_mock_state.json", ".DS_Store", "Thumbs.db"}
 EXCLUDE_SUFFIX = {".pyc", ".pyo"}
 
-
 def version() -> str:
     """版本号唯一来源：_meta.json（安装器/市场读它）。"""
     meta = SKILL_DIR / "_meta.json"
     if meta.is_file():
         return str(json.loads(meta.read_text(encoding="utf-8")).get("version") or "0.0.0")
     return "0.0.0"
-
 
 def sync_skill_version(ver: str) -> bool:
     """把 _meta.json 的版本写回 SKILL.md frontmatter 的 version 行。
@@ -66,7 +62,6 @@ def sync_skill_version(ver: str) -> bool:
     skill.write_text(head + new_body + tail + text[m.end():], encoding="utf-8")
     return True
 
-
 def collect() -> list[Path]:
     files: list[Path] = []
     for name in INCLUDE_FILES:
@@ -84,7 +79,6 @@ def collect() -> list[Path]:
                 continue
             files.append(p)
     return files
-
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="打包 redmine-suite 分发产物")
@@ -136,7 +130,6 @@ def main(argv=None) -> int:
         return 3
     print("[dist] 校验通过：无 .git / dev / __pycache__")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

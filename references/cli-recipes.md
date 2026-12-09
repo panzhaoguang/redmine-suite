@@ -1,9 +1,6 @@
 # 命令配方（cli-recipes）
 
 `RMX` = redmine-suite 目录下的 `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。单条查/改见 SKILL.md 速查表，此处只列参数细节与组合用法。
-
-本文档由 AI 生成并随 2.16.x 维护，需人工复核。
-
 ## 目录
 
 - 查询

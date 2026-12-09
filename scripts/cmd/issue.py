@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
 """rmx cmd/issue.py — 问题：list/show/create/update/transition/subtask/close/reopen/assign/comment。
-
-本文件由 AI 拆分生成（2.13.2 结构化整改），逻辑未改，需人工复核。
 """
 
 from __future__ import annotations
@@ -272,7 +270,6 @@ def _status_name(client, status_id) -> str:
         pass
     return str(status_id)
 
-
 def cmd_issue_update(args) -> int:
     client, cfg = make_client(args)
     if args.project:
@@ -330,7 +327,6 @@ def _transition_extras(args, client) -> dict:
         extra.setdefault("custom_fields", []).append({"id": int(k), "value": v})
     return extra
 
-
 def _check_transition_rules(target_name: str, issue: dict, payload_issue: dict,
                             tracker: str | None = None) -> None:
     """按 rules.json 校验目标状态的必填项：本次 payload 或当前对象有值即可。
@@ -353,7 +349,6 @@ def _check_transition_rules(target_name: str, issue: dict, payload_issue: dict,
             hint=("随流转一起给：--assignee / --start-date / --due-date / --cf <字段id>=<值>；"
                   f"规则来自 {ruleslib.path()}"),
             exit_code=errmod.EXIT_INVALID)
-
 
 def cmd_issue_transition(args) -> int:
     """语义化状态流转：先校验 allowed_statuses 可达性。支持 --ids 批量。"""

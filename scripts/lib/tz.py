@@ -11,8 +11,6 @@
   2. 每次成功报工（未显式给 spent_on）把服务端回填的 spent_on 记到 `cache/tz.json`，
      这是**实测值**，TTL 24h，用来校正配置漂移；
   3. 两者都没有时退回本地日期，并在输出 meta 标 `tz_source=local-assumed`，不假装确定。
-
-本文件由 AI 生成（2.13.6），需人工复核。
 """
 from __future__ import annotations
 
@@ -25,7 +23,6 @@ from pathlib import Path
 TZ_CACHE = "tz.json"
 TTL = 86400          # 服务器日期观测有效期：1 天，过期重新测
 _OFFSET_RE = re.compile(r"^(?:UTC|GMT)?\s*([+-])?\s*(\d{1,2})(?::?(\d{2}))?$", re.I)
-
 
 def parse_offset(text: str | None) -> int | None:
     """把 '+08:00' / '8' / 'UTC-5' / '+0530' 解析成分钟偏移；无法解析返回 None。"""
@@ -46,12 +43,10 @@ def parse_offset(text: str | None) -> int | None:
         return None
     return sign * (hours * 60 + minutes)
 
-
 def format_offset(minutes: int) -> str:
     sign = "+" if minutes >= 0 else "-"
     minutes = abs(minutes)
     return f"{sign}{minutes // 60:02d}:{minutes % 60:02d}"
-
 
 def client_info() -> dict:
     """客户端本地时区：偏移、名字、本地日期。"""
@@ -64,14 +59,12 @@ def client_info() -> dict:
         "today": now.date().isoformat(),
     }
 
-
 def _state_path() -> Path:
     """服务器时区属于企业（同一台 Redmine 只有一个月时区），放企业目录。"""
     from lib import config as cfglib
     d = cfglib.profile_site(cfglib.resolve_profile()) / cfglib.CACHE_DIR
     d.mkdir(parents=True, exist_ok=True)
     return d / TZ_CACHE
-
 
 def _read_state() -> dict:
     p = _state_path()
@@ -83,7 +76,6 @@ def _read_state() -> dict:
     except (json.JSONDecodeError, OSError):
         return {}
 
-
 def _write_state(data: dict) -> None:
     from lib import config as cfglib
     cfglib.ensure_dirs()
@@ -91,7 +83,6 @@ def _write_state(data: dict) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(p)
-
 
 def record_observed(server_date: str, source: str = "time-log") -> None:
     """记录一次实测：服务端回填的 spent_on 就是「服务器今天」。"""
@@ -101,7 +92,6 @@ def record_observed(server_date: str, source: str = "time-log") -> None:
     state["observed"] = {"server_date": server_date, "ts": int(time.time()), "source": source}
     state["client"] = client_info()
     _write_state(state)
-
 
 def server_offset(cfg: dict) -> tuple[int | None, str]:
     """服务器 UTC 偏移（分钟）与来源：config / observed / none。"""
@@ -113,7 +103,6 @@ def server_offset(cfg: dict) -> tuple[int | None, str]:
         # 由「观测到的服务器日期」反推偏移量级：仅当可能跨日时用作提示，不作精确偏移
         return None, "observed"
     return None, "none"
-
 
 def server_today(cfg: dict) -> tuple[date, str]:
     """服务器「今天」与来源。优先级：config 偏移 > 24h 内实测 > 本地日期。"""
@@ -132,7 +121,6 @@ def server_today(cfg: dict) -> tuple[date, str]:
             seen_utc = datetime.fromtimestamp(int(state["ts"]), timezone.utc).date()
             return seen + timedelta(days=(utc_now - seen_utc).days), "observed"
     return date.today(), "local-assumed"
-
 
 def status(cfg: dict) -> dict:
     """给 doctor / meta timezone 用的一致性快照。"""

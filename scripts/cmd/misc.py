@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
 """rmx cmd/misc.py — 附件、搜索、wiki、resolve、cache、query、meta、raw。
-
-本文件由 AI 拆分生成（2.13.2 结构化整改），逻辑未改，需人工复核。
 """
 
 from __future__ import annotations
@@ -545,7 +543,6 @@ def cmd_rules(args) -> int:
          md=output.md_table(["类别", "项", "来源"], rows, "生效规则") if args.md else None)
     return EXIT_OK
 
-
 def cmd_profile(args) -> int:
     """企业自定义信息：show / refresh / path（数据就在 cache 目录，不另存副本）。"""
     sub = getattr(args, "profile_cmd", None) or "show"
@@ -599,7 +596,6 @@ def cmd_profile(args) -> int:
                              ["必填自定义字段", req]],
                             "企业自定义信息") if args.md else None)
     return EXIT_OK
-
 
 def cmd_raw(args) -> int:
     client, cfg = make_client(args)

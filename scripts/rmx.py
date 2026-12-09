@@ -16,8 +16,6 @@
   cmd/time.py    time *
   cmd/misc.py    attachments / search / wiki / resolve / cache / query / meta / raw
   本文件         全局参数抽取、parser、main
-
-本文件由 AI 拆分生成，逻辑未改，需人工复核。
 """
 from __future__ import annotations
 
@@ -95,20 +93,16 @@ from lib.cli import (
     audit_call,
 )
 
-
 def _common_options(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """占位：全局参数由 main() 的 _extract_globals 预提取，此处不重复定义。"""
     return p
-
 
 GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--json",
                "--compact", "--quiet", "--full", "--brief", "--refresh")
 GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout",
                 "--jq", "-q", "-o")
 
-
 _DASH_OFFSET = ("--server-tz",)   # 取值可能以 - 开头，argparse 会误判成选项
-
 
 def _glue_dash_values(argv: list) -> list:
     """把 `--server-tz -12:00` 粘成 `--server-tz=-12:00`，否则 argparse 报缺参。"""
@@ -122,7 +116,6 @@ def _glue_dash_values(argv: list) -> list:
             out.append(a)
             i += 1
     return out
-
 
 def _extract_globals(argv: list) -> tuple[dict, list]:
     """把可出现在任意位置的全局参数抽出来，剩余交给子命令 parser。"""
@@ -146,7 +139,6 @@ def _extract_globals(argv: list) -> tuple[dict, list]:
             i += 1
     return g, rest
 
-
 class _Parser(argparse.ArgumentParser):
     """argparse 默认错误是「纯文本 + exit 2」，破坏 JSON 契约；这里改成结构化错误。"""
 
@@ -155,7 +147,6 @@ class _Parser(argparse.ArgumentParser):
             "BAD_ARGUMENTS", message,
             hint=f"运行 `{self.prog} --help` 查看可用参数；子命令用 `{self.prog} <cmd> --help`",
             exit_code=EXIT_USAGE)
-
 
 def build_parser() -> argparse.ArgumentParser:
     """基础操作：认证/证书、项目查询与基本信息修改、成员/版本、问题查改建流转与子任务、
@@ -530,7 +521,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     return parser
 
-
 def _add_time_filters(p):
     p.add_argument("--project", help="项目 id 或 identifier")
     p.add_argument("--issue", type=int)
@@ -540,7 +530,6 @@ def _add_time_filters(p):
     p.add_argument("--spent-on", dest="spent_on", help="具体某天")
     p.add_argument("--limit", type=int, help="取前 N 条（默认 25）")
     p.add_argument("--all", action="store_true", help="翻页拉全量（务必配 --from/--to）")
-
 
 def _add_issue_fields(p, create: bool):
     if create:
@@ -565,7 +554,6 @@ def _add_issue_fields(p, create: bool):
     p.add_argument("--cf", action="append", help="自定义字段: <字段id>=<值>")
     p.add_argument("--note")
     p.add_argument("--private-note")
-
 
 def main(argv=None) -> int:
     output.ensure_utf8_streams()
@@ -637,7 +625,6 @@ def main(argv=None) -> int:
         return e.exit_code
     except KeyboardInterrupt:
         return 130
-
 
 if __name__ == "__main__":
     sys.exit(main())

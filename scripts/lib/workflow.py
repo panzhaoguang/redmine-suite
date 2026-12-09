@@ -12,8 +12,6 @@ allowed_statuses 记下来，按 (tracker_id, 当前状态) 归档，形成本�
   {"v":1,"ts":…,"edges":{"6|新建":{"tracker":{"id":6,"name":"任务"},
                                   "from":{"id":1,"name":"新建"},
                                   "to":[{"id":10,"name":"已排期"}],"seen":ts}}}
-
-本文件由 AI 生成（2.15.0），需人工复核。
 """
 from __future__ import annotations
 
@@ -25,24 +23,19 @@ from pathlib import Path
 SCHEMA = 1
 TTL = 86400        # 观测超过 1 天就视为可能过期（工作流改了会漂）
 
-
 _PROFILE: str | None = None
-
 
 def set_profile(name: str | None) -> None:
     """由 CLI 在构造客户端时钉住当前身份，避免观测写进别人的目录。"""
     global _PROFILE
     _PROFILE = name
 
-
 def profile_name() -> str:
     from lib import config as cfglib
     return _PROFILE or cfglib.resolve_profile()
 
-
 def _slug(base_url: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (base_url or "redmine").lower()).strip("-")
-
 
 def path_for(base_url: str) -> Path:
     from lib import config as cfglib
@@ -50,7 +43,6 @@ def path_for(base_url: str) -> Path:
     d = cfglib.profile_dir(profile) / cfglib.CACHE_DIR
     d.mkdir(parents=True, exist_ok=True)
     return d / f"wf-{_slug(base_url)}.json"
-
 
 def _read(base_url: str) -> dict:
     p = path_for(base_url)
@@ -64,7 +56,6 @@ def _read(base_url: str) -> dict:
         return data
     except (json.JSONDecodeError, OSError):
         return {"v": SCHEMA, "ts": 0, "edges": {}}
-
 
 def record(client, issue: dict) -> bool:
     """从一条带 allowed_statuses 的 issue 里提取流转边并落盘。返回是否有更新。"""
@@ -92,7 +83,6 @@ def record(client, issue: dict) -> bool:
         _write(client.base_url, data)
     return changed
 
-
 def _write(base_url: str, data: dict) -> None:
     from lib import config as cfglib
     p = path_for(base_url)
@@ -100,7 +90,6 @@ def _write(base_url: str, data: dict) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(p)
-
 
 def snapshot(client, tracker: str | None = None) -> dict:
     """返回观测到的流转图（可按跟踪器 id/名称过滤）。"""

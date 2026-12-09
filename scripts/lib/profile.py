@@ -7,8 +7,6 @@
 两个阈值（对所有类型一致，不按类型分档）：
   rmx 自己取数    1 小时（lib/resolve.TTL）：命令要当前数据，过期就重取
   Agent 直接 Read N 天（默认 7，可配 agent_cache_days）：看的是实例配置，够稳即可
-
-本文件由 AI 生成（2.16.2），需人工复核。
 """
 from __future__ import annotations
 
@@ -22,15 +20,12 @@ LABELS = {"status": "状态", "tracker": "跟踪器", "priority": "优先级",
           "activity": "工时活动", "custom_field": "自定义字段",
           "query": "已存查询", "role": "角色"}
 
-
 def _resolve():
     from lib import resolve as resolvelib
     return resolvelib
 
-
 def _path() -> Path:
     return _resolve().cache_dir()
-
 
 def _read_kind(client, kind: str):
     """读单个缓存文件 → (items, ts)。没有就 (None, 0)。"""
@@ -41,7 +36,6 @@ def _read_kind(client, kind: str):
     except (OSError, ValueError):
         return None, 0
     return raw.get("items"), raw.get("ts") or 0
-
 
 def _glob_kind(kind: str, host: str | None = None):
     """不传 client 时（无网/早期体检）按文件名找最近的一份。"""
@@ -61,7 +55,6 @@ def _glob_kind(kind: str, host: str | None = None):
             best = (raw.get("items"), raw.get("ts") or 0)
     return best
 
-
 def _field_row(f: dict) -> dict:
     """自定义字段统一成好读的形状（Redmine 原名是 is_required / field_format）。"""
     return {
@@ -73,7 +66,6 @@ def _field_row(f: dict) -> dict:
                             for v in (f.get("possible_values") or [])],
         "trackers": [t.get("name") for t in (f.get("trackers") or [])],
     }
-
 
 def _fetch_kind(client, kind: str, force: bool = False):
     r = _resolve()
@@ -92,7 +84,6 @@ def _fetch_kind(client, kind: str, force: bool = False):
             return []
     return []
 
-
 def refresh(client) -> dict:
     """重抓聚合的各类信息（角色无权限就留空），返回摘要。"""
     counts = {}
@@ -106,7 +97,6 @@ def refresh(client) -> dict:
     st["stale"] = False
     st["refreshed"] = True
     return st
-
 
 def status(client=None, host: str | None = None) -> dict:
     """只看本地缓存：有没有、条数、最旧一份多久。不发请求。"""
@@ -146,7 +136,6 @@ def status(client=None, host: str | None = None) -> dict:
         "hint": "缓存不全，执行 `rmx profile refresh`（或 `rmx rules init`）"
                 if missing else None,
     }
-
 
 def read(client=None, host: str | None = None) -> dict:
     """聚合全量明细（`profile show --full` 用）。"""

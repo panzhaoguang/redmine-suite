@@ -24,8 +24,6 @@
   例：缺陷不需要来源 →
     "已排期": {"require": [...来源...],
                "trackers": {"缺陷": {"require": ["assigned_to","start_date","due_date"]}}}
-
-本文件由 AI 生成（2.16.0），需人工复核。
 """
 from __future__ import annotations
 
@@ -69,7 +67,6 @@ DEFAULT_PERSONAL = {
     "defaults": {},
 }
 
-
 def path(profile: str | None = None) -> Path:
     """企业层规则跟着企业走：同一台 Redmine 一份，换实例就是另一份。
 
@@ -85,13 +82,11 @@ def path(profile: str | None = None) -> Path:
         return legacy
     return site_rules
 
-
 def personal_path(profile: str | None = None) -> Path:
     """个人规则按身份分文件：不同用户的默认活动/单日上限不该互相影响。"""
     from lib import config as cfglib
     prof = cfglib.resolve_profile(profile)
     return cfglib.profile_file(prof, PERSONAL_FILE)
-
 
 def _read(p: Path, kind: str) -> dict | None:
     if not p.is_file():
@@ -102,14 +97,11 @@ def _read(p: Path, kind: str) -> dict | None:
         raise ValueError(f"{kind} 解析失败: {e}") from e
     return data if isinstance(data, dict) else {}
 
-
 def load_enterprise() -> dict | None:
     return _read(path(), "rules.json")
 
-
 def load_personal() -> dict | None:
     return _read(personal_path(), "rules.personal.json")
-
 
 def _merge_require(base: dict, over: dict, key: str) -> dict:
     """合并 time_log / transitions.<状态> 这类 require 结构。"""
@@ -127,7 +119,6 @@ def _merge_require(base: dict, over: dict, key: str) -> dict:
         if k not in ("require", "extra_require"):
             out[k] = v
     return out
-
 
 def merge(ent: dict | None, per: dict | None) -> dict | None:
     """企业层 + 个人层 → 生效规则。两层都没有返回 None（=不校验）。"""
@@ -154,11 +145,9 @@ def merge(ent: dict | None, per: dict | None) -> dict | None:
     out["_layers"] = {"enterprise": bool(ent), "personal": bool(per)}
     return out
 
-
 def load() -> dict | None:
     """读生效规则（企业层合并个人层）；都没有返回 None。"""
     return merge(load_enterprise(), load_personal())
-
 
 def save_defaults(force: bool = False) -> tuple[Path, bool]:
     """写入企业层默认规则；已存在且未 force 时不覆盖。返回 (路径, 是否新写)。"""
@@ -170,7 +159,6 @@ def save_defaults(force: bool = False) -> tuple[Path, bool]:
     p.write_text(json.dumps(DEFAULT_RULES, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return p, True
 
-
 def save_personal(force: bool = False) -> tuple[Path, bool]:
     """写入个人层模板；已存在且未 force 时不覆盖。"""
     from lib import config as cfglib
@@ -180,7 +168,6 @@ def save_personal(force: bool = False) -> tuple[Path, bool]:
     cfglib.ensure_layout(cfglib.resolve_profile())
     p.write_text(json.dumps(DEFAULT_PERSONAL, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return p, True
-
 
 def describe() -> dict:
     """给 `rules show` 用：生效规则 + 两层来源 + 从哪来的键。"""
@@ -213,10 +200,8 @@ def describe() -> dict:
             "enterprise_path": str(path()), "personal_path": str(personal_path()),
             "origin": origin}
 
-
 KNOWN_FIELDS = {"issue", "activity", "comment", "hours",
                 "assigned_to", "start_date", "due_date"}
-
 
 def validate_against_cache(rules: dict | None, statuses: list, trackers: list,
                            fields: list) -> list[dict]:
@@ -265,10 +250,8 @@ def validate_against_cache(rules: dict | None, statuses: list, trackers: list,
                 _check_key("transitions", key, f"transitions.{st}·{tn}")
     return out
 
-
 def _label(rules: dict, key: str) -> str:
     return (rules.get("labels") or {}).get(key) or key
-
 
 def _present(payload: dict, current: dict, key: str) -> bool:
     """字段是否有值：先看本次要写的 payload，再看当前对象。"""
@@ -286,7 +269,6 @@ def _present(payload: dict, current: dict, key: str) -> bool:
     if key in ("start_date", "due_date"):
         return bool(payload.get(key)) or bool(current.get(key))
     return bool(payload.get(key))
-
 
 def check_time_log(te: dict, rules: dict | None) -> list[str]:
     """工时提交前的必填校验，返回缺失项的中文说明。"""
@@ -309,7 +291,6 @@ def check_time_log(te: dict, rules: dict | None) -> list[str]:
                 missing.append(_label(rules, "hours"))
     return missing
 
-
 def daily_limit(rules: dict | None) -> float | None:
     """企业规定的单日工时上限（小时）；未配置返回 None。"""
     if not rules:
@@ -320,11 +301,9 @@ def daily_limit(rules: dict | None) -> float | None:
     except (TypeError, ValueError):
         return None
 
-
 def defaults(rules: dict | None) -> dict:
     """个人层缺省值（如 {"activity": "开发"}），供 CLI 补默认。"""
     return dict((rules or {}).get("defaults") or {})
-
 
 def transition_rule(rules: dict | None, target_name: str,
                     tracker: str | None = None) -> tuple[list[str], str | None]:
@@ -346,7 +325,6 @@ def transition_rule(rules: dict | None, target_name: str,
         if k not in req:
             req.append(k)
     return req, label
-
 
 def check_transition(target_name: str, current: dict, payload: dict,
                      rules: dict | None, tracker: str | None = None) -> tuple[list[str], str | None]:

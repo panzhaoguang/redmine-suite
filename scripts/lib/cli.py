@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """rmx lib/cli.py — 共享层：客户端构造、确认门禁、审计、名称归一、输出。
-
-本文件由 AI 拆分生成（2.13.2 结构化整改），逻辑未改，需人工复核。
 """
 
 from __future__ import annotations
