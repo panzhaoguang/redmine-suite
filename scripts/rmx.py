@@ -1310,7 +1310,7 @@ def cmd_issue_list(args) -> int:
         meta = {"total": (data or {}).get("total_count"), "returned": len(issues),
                 "endpoint": "/issues.json"}
     audit_call(args, client, "GET", "/issues.json", params, t0=t0)
-    if not args.md and not getattr(args, "fields", None) and not getattr(args, "full", False):
+    if not args.md and not getattr(args, "full", False):
         issues = [_issue_summary(i) for i in issues]   # 列表默认只回摘要字段，省 token
     emit(args, issues, meta_with_warnings(meta, []),
          md=output.md_table(

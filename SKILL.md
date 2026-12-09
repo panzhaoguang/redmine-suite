@@ -45,7 +45,7 @@ metadata:
 ## 2. 输出与判读
 
 - 默认 JSON `{"ok":true,"data":...,"meta":{}}`；错误 `{"ok":false,"error":{"code","message","hint","errors"}}` 走 stderr
-- `--md` 人读表格（**默认优先用**）；`--compact` 紧凑 JSON；`--fields id,subject,status` 只留指定字段；`--brief` 详情摘要 + 最近 3 条评论；`--max-desc 500` 截断描述（`--full` 不截断）
+- `--md` 人读表格（**默认优先用**）；`--compact` 紧凑 JSON；`--fields id,subject,status` 只留指定字段（作用于列表摘要字段，`--full` 取原始对象）；`--brief` 详情摘要 + 最近 3 条评论；`--max-desc 500` 截断描述（`--full` 不截断）
 - 退出码：0 成功 / 2 参数 / 3 认证 / 4 网络或 TLS / 5 权限 / 6 校验 422 / 10 需确认
 - **只信 `ok` 与退出码**，不要从文字里猜；`meta.warnings` 的降级与口径提示必须转述；统计必须带口径（open/closed/时间窗）
 
