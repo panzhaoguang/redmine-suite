@@ -694,6 +694,63 @@ class TestWiki(unittest.TestCase):
         self.assertEqual(out["data"]["method"], "DELETE")
 
 
+class TestAgentErgonomics(unittest.TestCase):
+    """Agent 友好性回归：默认窄输出、错误契约、二进制冲突、体积护栏。"""
+
+    def test_project_list_defaults_to_summary(self):
+        out = parse_out(run_rmx(["project", "list", "--json"], env_extra=online()))
+        self.assertEqual(set(out["data"][0]),
+                         {"id", "identifier", "name", "status", "parent", "updated_on"})
+        self.assertTrue(out["meta"]["summary_projection"])
+
+    def test_project_list_full_keeps_nested(self):
+        out = parse_out(run_rmx(["project", "list", "--full", "--limit", "1", "--json"],
+                                env_extra=online()))
+        self.assertIn("trackers", out["data"][0])
+
+    def test_time_list_warns_without_range(self):
+        out = parse_out(run_rmx(["time", "list", "--json"], env_extra=online()))
+        self.assertTrue(any("时间范围" in w for w in out["meta"]["warnings"]))
+        self.assertIn("total", out["meta"])
+
+    def test_time_list_no_warning_with_range(self):
+        out = parse_out(run_rmx(["time", "list", "--from", "2026-11-01",
+                                 "--to", "2026-11-30", "--json"], env_extra=online()))
+        self.assertFalse(any("时间范围" in w for w in out["meta"].get("warnings", [])))
+
+    def test_missing_global_value_is_json(self):
+        p = run_rmx(["issue", "list", "--fields"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "BAD_ARGUMENTS")
+
+    def test_unknown_option_is_json(self):
+        p = run_rmx(["issue", "list", "--bogus"], env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "BAD_ARGUMENTS")
+
+    def test_issue_show_has_url(self):
+        out = parse_out(run_rmx(["issue", "show", "1", "--brief", "--json"],
+                                env_extra=online()))
+        self.assertTrue(out["data"]["url"].endswith("/issues/1"))
+
+    def test_meta_refresh(self):
+        out = parse_out(run_rmx(["meta", "statuses", "--refresh", "--json"],
+                                env_extra=online()))
+        self.assertTrue(out["data"])
+
+    def test_raw_max_bytes_truncates_list(self):
+        out = parse_out(run_rmx(["raw", "--path", "/issues.json", "--max-bytes", "600",
+                                 "--json"], env_extra=online()))
+        self.assertTrue(out["meta"]["truncated"])
+        self.assertLess(out["meta"]["returned"], out["meta"]["total"])
+
+    def test_binary_stdout_conflict(self):
+        p = run_rmx(["attachments", "download", "1", "--path", "-", "--jq", ".bytes"],
+                    env_extra=online())
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(parse_err(p)["error"]["code"], "BINARY_STDOUT_CONFLICT")
+
+
 class TestRemovedCommands(unittest.TestCase):
     """已裁掉的功能必须干净报错，不能残留半个命令。"""
 

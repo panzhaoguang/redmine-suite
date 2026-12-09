@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.4.0"
+  version: "2.5.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -28,7 +28,7 @@ metadata:
 | 改问题 / 改状态 | `RMX issue update 123 --assignee 张三 --note 备注 --yes` · `RMX issue transition 123 --to 已解决 --yes` |
 | 关闭 / 重开 / 指派 / 备注 | `RMX issue close 123 --yes` · `RMX issue reopen 123 --yes` · `RMX issue assign 123 --assignee 张三 --yes` · `RMX issue comment 123 --note "进展" --yes` |
 | 建问题 / 子任务 | `RMX issue create --project 1 --subject 标题 --tracker 1 --yes` · `RMX issue subtask --parent 123 --subject 子任务 --yes` |
-| 查 / 记 / 改耗时 | `RMX time list --issue 123 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
+| 查 / 记 / 改耗时 | `RMX time list --issue 123 --from 2026-12-01 --to 2026-12-09 --md` · `RMX time log --issue 123 --hours 3.5 --comment 说明 --yes` · `RMX time update 54298 --hours 4 --yes` |
 | 我的待办 | `RMX me` · `RMX issue list --assigned me --md` |
 | 状态/跟踪器/优先级/活动枚举 | `RMX meta statuses` · `RMX meta activities` |
 | 只要几个字段 | `RMX issue list --limit 20 --jq '.[].id'` · `RMX me -q .login` |
@@ -43,6 +43,12 @@ metadata:
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes，非交互加 `--yes`）→ 审计日志。
 
 **参数写名称就行**：`--project 其他清华工作|vpp-dr`、`--tracker 任务`、`--status 已解决`、`--priority 高`、`--activity 开发`、`--assignee 张三|me`、`--version v1.0.0`。解析不到会报 `UNKNOWN_NAME` 并列出可选值，多义报 `AMBIGUOUS_NAME`，绝不猜。
+
+**默认不拉全量，先问范围**：
+- 查耗时**必须先确认时间范围**（`--from/--to`，或 `--spent-on` 单日；TD 里说“上周/本月”就先换算成日期）。真机上不带范围全量 `time list` 是 5.3 万条、2.6 MB，会直接挤爆上下文。`--limit` 默认 25，`--all` 才是全量并最好配 `--from/--to`。
+- `project list` 默认只给 `id/identifier/name/status/parent/updated_on` 且 25 条；要原始对象加 `--full`，要全量加 `--all`。
+- `issue show / list` 默认摘要（`status/tracker/priority/assigned_to` 是名称字符串，描述截断 500 字），要原始结构或全文加 `--full`。
+- 一律先窄后宽：先 `--limit`/时间窗/jq 取字段，不够再放开；拿不准就问用户要范围，不要默认全量。
 
 **默认项目**：`RMX config update --default-project <id|identifier|名称>` 后，`issue create/list`、`time list` 不传 `--project` 时自动用它。
 
@@ -60,6 +66,10 @@ metadata:
 
 - 默认 JSON `{"ok":true,"data":...,"meta":{}}`；错误 `{"ok":false,"error":{code,message,status,hint,errors}}` 走 **stderr**
 - **`--jq` / `-q` 内置过滤（不带外部 jq）**：支持 `.a.b`、`.[0]`、`.[]`、管道 `|`、`[a, b]` 数组构造、`length`、`keys`、`@csv`、`@tsv`。字符串裸输出，其余一行一个紧凑 JSON；表达式非法在发请求前就报 `JQ_INVALID`（写操作不会只做一半）
+- `--path -` 输出二进制时禁止配 `--jq/--fields`（报 `BINARY_STDOUT_CONFLICT`），先落盘再处理
+- `raw` 默认 200KB 上限：列表按条截断并给 `meta.truncated/total/returned`，dict 超限报 `RESPONSE_TOO_LARGE`；`--max-bytes` 可调，0 不限
+- 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
+- 枚举名称缓存在本机 1 小时；新加的状态/跟踪器解析不到时 CLI 会自动刷新重试，也可显式 `meta statuses --refresh`
 - `-o json|table|compact` 统一格式开关（`table` 即 `--md`）；`-o csv` 不支持，用 `-o json --jq '...|@csv'`
 - `--md` 人读表格（默认优先）；`--compact` 单行 JSON；`--fields id,subject,status` 只留指定字段；`--brief` 详情摘要；`--quiet` 省略 meta（`warnings` 始终保留）；`--full` 取原始对象（`issue show` 描述默认截断，`--max-desc` 可调）
 - 摘要投影里 `status/tracker/priority/assigned_to` 是**名称字符串**（`.status`）；要对象结构加 `--full` 再用 `.status.name`

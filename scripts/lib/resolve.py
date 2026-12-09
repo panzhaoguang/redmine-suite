@@ -99,13 +99,22 @@ def _pick(kind: str, value: str, items: list, field: str = "id"):
 
 
 def resolve_enum(client, kind: str, value):
-    """把枚举名称换成 id；数字原样返回。"""
+    """把枚举名称换成 id；数字原样返回。
+
+    缓存过期前管理员新加了枚举项时，第一次会 UNKNOWN_NAME —— 此时强制刷新一次再试，
+    避免用户/AI 只因为缓存要等 1 小时而卡住。
+    """
     if value in (None, ""):
         return None
     s = str(value).strip()
     if s.isdigit():
         return int(s)
-    return _pick(kind, s, enum_items(client, kind))
+    try:
+        return _pick(kind, s, enum_items(client, kind))
+    except RedmineError as e:
+        if e.code != "UNKNOWN_NAME":
+            raise
+        return _pick(kind, s, enum_items(client, kind, refresh=True))
 
 
 def resolve_project(client, value):

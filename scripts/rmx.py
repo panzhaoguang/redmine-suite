@@ -904,6 +904,9 @@ def cmd_me(args) -> int:
     return EXIT_OK
 
 
+PROJECT_LIST_FIELDS = ["id", "identifier", "name", "status", "parent", "updated_on"]
+
+
 def cmd_project_list(args) -> int:
     client, cfg = make_client(args)
     params = {}
@@ -913,14 +916,18 @@ def cmd_project_list(args) -> int:
     if include:
         params["include"] = include
     t0 = time.time()
-    if getattr(args, "limit", None):
-        params["limit"] = args.limit
+    if getattr(args, "all", False):
+        projects, meta = client.get_all("/projects.json", params)
+    else:
+        # 默认一页：项目少时也够用，项目多时不至于把 100KB 嵌套对象灌进上下文
+        params["limit"] = args.limit or 25
         data = client.get("/projects.json", params) or {}
         projects = data.get("projects", [])
         meta = {"total": data.get("total_count"), "returned": len(projects)}
-    else:
-        projects, meta = client.get_all("/projects.json", params)
     audit_call(args, client, "GET", "/projects.json", params, t0=t0)
+    if not getattr(args, "full", False):
+        projects = output.restrict_fields(projects, PROJECT_LIST_FIELDS)
+        meta = dict(meta, summary_projection=True, fields=PROJECT_LIST_FIELDS)
     emit(args, projects, meta_with_warnings(meta, []), md=_md_projects(projects) if args.md else None)
     return EXIT_OK
 
@@ -1165,10 +1172,14 @@ def cmd_issue_show(args) -> int:
     max_desc = None if full else getattr(args, "max_desc", 500)
     if args.md:
         emit(args, None, md=_md_issue(issue, max_desc))
-    elif brief:
-        emit(args, output.brief_issue(issue))
+        return EXIT_OK
+    if brief:
+        payload = output.brief_issue(issue)
     else:
-        emit(args, output.truncate_descriptions(issue, max_desc))
+        payload = output.truncate_descriptions(issue, max_desc)
+    if isinstance(payload, dict):
+        payload = dict(payload, url=f"{client.base_url}/issues/{args.id}")
+    emit(args, payload)
     return EXIT_OK
 
 
@@ -1504,17 +1515,24 @@ def cmd_time_list(args) -> int:
     normalize_args(args, client, args.project)
     params = _time_params(args)
     t0 = time.time()
-    if getattr(args, "limit", None):
-        params["limit"] = args.limit
+    if getattr(args, "all", False):
+        entries, meta = client.get_all("/time_entries.json", params)
+    else:
+        # 默认一页：不带时间范围的 time list 会命中全库，全量曾实测 2.6MB
+        if not (args.from_date or args.to_date or args.spent_on):
+            warnings_list = ["未指定时间范围（--from/--to/--spent-on），只返回最新 "
+                             f"{args.limit or 25} 条；要全量加 --all，按范围查更省"]
+        else:
+            warnings_list = []
+        params["limit"] = args.limit or 25
         data = client.get("/time_entries.json", params) or {}
         entries = data.get("time_entries", [])
         meta = {"total": data.get("total_count"), "returned": len(entries)}
-    else:
-        entries, meta = client.get_all("/time_entries.json", params)
+        params["_warnings"] = warnings_list
     audit_call(args, client, "GET", "/time_entries.json", params, t0=t0)
     for e in entries:
         e["hours_value"] = num.parse_hours(e.get("hours"))
-    emit(args, entries, meta_with_warnings(meta, []),
+    emit(args, entries, meta_with_warnings(meta, params.pop("_warnings", [])),
          md=output.md_table(["#", "日期", "项目", "问题", "人", "活动", "工时", "备注"],
                             [[e.get("id"), e.get("spent_on"),
                               output.pick(e, "project", "name"),
@@ -1665,6 +1683,11 @@ def cmd_attachment_download(args) -> int:
                            f"拒绝保存隐藏文件名: {filename}",
                            hint="确实需要就加 --allow-hidden，或用 --path 指定路径",
                            exit_code=EXIT_USAGE)
+    if args.path == "-" and (getattr(args, "jq", None) or getattr(args, "fields", None)):
+        raise RedmineError(
+            "BINARY_STDOUT_CONFLICT",
+            "--path - 会把文件字节直接写到 stdout，不能同时用 --jq/--fields",
+            hint="先落盘再处理：attachments download <id> -d <目录>；或去掉 --jq", exit_code=EXIT_USAGE)
     if args.path == "-":
         # 流到 stdout，供管道/二进制消费
         buf = sys.stdout.buffer
@@ -1918,6 +1941,10 @@ def cmd_meta(args) -> int:
         raise RedmineError("BAD_META", "meta 支持 statuses/trackers/priorities/activities",
                            exit_code=EXIT_USAGE)
     path, key = endpoints[args.meta_cmd]
+    if getattr(args, "refresh", False):
+        kind_map = {"statuses": "status", "trackers": "tracker",
+                    "priorities": "priority", "activities": "activity"}
+        resolvelib.enum_items(client, kind_map[args.meta_cmd], refresh=True)
     t0 = time.time()
     data = client.get(path)
     audit_call(args, client, "GET", path, t0=t0)
@@ -1961,8 +1988,44 @@ def cmd_raw(args) -> int:
     t0 = time.time()
     data = client.request(method, path, params=params, body=body)
     audit_call(args, client, method, path, params, t0=t0)
-    emit(args, data)
+    data, guard = _guard_bytes(data, args.max_bytes)
+    emit(args, data, guard)
     return EXIT_OK
+
+
+def _guard_bytes(data, max_bytes: int):
+    """防止 raw 把全量响应灌进上下文：列表按条截断，dict 超限直接报错。"""
+    if not max_bytes or max_bytes <= 0:
+        return data, None
+    size = len(json.dumps(data, ensure_ascii=False)) if data is not None else 0
+    if size <= max_bytes:
+        return data, None
+    if isinstance(data, list):
+        kept = []
+        used = 2
+        for item in data:
+            item_size = len(json.dumps(item, ensure_ascii=False)) + 1
+            if used + item_size > max_bytes:
+                break
+            kept.append(item)
+            used += item_size
+        return kept, {"truncated": True, "total": len(data), "returned": len(kept),
+                      "bytes": size, "max_bytes": max_bytes,
+                      "hint": "用 --param limit/offset 分页，或 --max-bytes 调大"}
+    if isinstance(data, dict):
+        # 常见形状 {"issues": [...], "total_count": n}：截断里面那条列表，保留外壳
+        lists = [k for k, v in data.items() if isinstance(v, list)]
+        if len(lists) == 1:
+            k = lists[0]
+            kept, guard = _guard_bytes(data[k], max_bytes)
+            merged = dict(data)
+            merged[k] = kept
+            return merged, dict(guard or {}, container=k, bytes=size, max_bytes=max_bytes)
+    raise RedmineError(
+        "RESPONSE_TOO_LARGE",
+        f"响应 {size} 字节，超过 --max-bytes {max_bytes}；已中止以免污染上下文",
+        hint="加 --param limit=… 缩小范围，或 --max-bytes 调大；也可以 --fields/--jq 取需要的字段",
+        exit_code=EXIT_USAGE)
 
 
 # ================================================================ emit helper
@@ -2014,7 +2077,8 @@ def _extract_globals(argv: list) -> tuple[dict, list]:
             i += 1
         elif a in GLOBAL_VALUE:
             if i + 1 >= len(argv):
-                raise SystemExit(f"{a} 需要一个参数")
+                raise RedmineError("BAD_ARGUMENTS", f"全局参数 {a} 缺少取值",
+                                   hint=f"用法: {a} <值>", exit_code=EXIT_USAGE)
             g[a] = argv[i + 1]
             i += 2
         else:
@@ -2023,10 +2087,20 @@ def _extract_globals(argv: list) -> tuple[dict, list]:
     return g, rest
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse 默认错误是「纯文本 + exit 2」，破坏 JSON 契约；这里改成结构化错误。"""
+
+    def error(self, message):  # noqa: D401
+        raise RedmineError(
+            "BAD_ARGUMENTS", message,
+            hint=f"运行 `{self.prog} --help` 查看可用参数；子命令用 `{self.prog} <cmd> --help`",
+            exit_code=EXIT_USAGE)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """基础操作：认证/证书、项目查询与基本信息修改、成员/版本、问题查改建流转与子任务、
     耗时查记改、meta、raw。"""
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="rmx", description="Redmine CLI（认证与证书 / 项目 / 问题 / 耗时 / 附件 / 搜索 / wiki）")
     sub = parser.add_subparsers(dest="cmd")
 
@@ -2106,7 +2180,8 @@ def build_parser() -> argparse.ArgumentParser:
     p1 = psub.add_parser("list")
     p1.add_argument("--status")
     p1.add_argument("--include")
-    p1.add_argument("--limit", type=int, help="只取前 N 条（默认拉全量）")
+    p1.add_argument("--limit", type=int, help="取前 N 条（默认 25）")
+    p1.add_argument("--all", action="store_true", help="翻页拉全量（项目多时体积大）")
     p1.set_defaults(func=cmd_project_list)
     p2 = psub.add_parser("show")
     p2.add_argument("id", help="项目 id 或 identifier")
@@ -2293,7 +2368,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("meta", help="状态/跟踪器/优先级/活动 枚举")
     psub = p.add_subparsers(dest="meta_cmd")
     for kind in ("statuses", "trackers", "priorities", "activities"):
-        psub.add_parser(kind).set_defaults(func=cmd_meta)
+        mk = psub.add_parser(kind)
+        mk.add_argument("--refresh", action="store_true",
+                        help="刷新本地名称解析缓存（默认缓存 1 小时）")
+        mk.set_defaults(func=cmd_meta)
 
     # ---------------- raw：兜底 ----------------
     p = sub.add_parser("raw", help="任意端点兜底（删除类操作只能用这里）")
@@ -2301,6 +2379,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--path", required=True)
     p.add_argument("--param", action="append", help="query 参数: k=v（可多次）")
     p.add_argument("--body-stdin", action="store_true", help="JSON body 从 stdin 读")
+    p.add_argument("--max-bytes", dest="max_bytes", type=int, default=200000,
+                   help="响应体积上限（默认 200KB；列表会按条截断并标 truncated，0 表示不限）")
     p.set_defaults(func=cmd_raw)
 
     return parser
@@ -2313,7 +2393,8 @@ def _add_time_filters(p):
     p.add_argument("--from", dest="from_date", help="YYYY-MM-DD")
     p.add_argument("--to", dest="to_date", help="YYYY-MM-DD")
     p.add_argument("--spent-on", dest="spent_on", help="具体某天")
-    p.add_argument("--limit", type=int, help="只取前 N 条（默认按时段拉全量）")
+    p.add_argument("--limit", type=int, help="取前 N 条（默认 25）")
+    p.add_argument("--all", action="store_true", help="翻页拉全量（务必配 --from/--to）")
 
 
 def _add_issue_fields(p, create: bool):
@@ -2343,9 +2424,13 @@ def _add_issue_fields(p, create: bool):
 def main(argv=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
-    g, rest = _extract_globals(list(argv))
     parser = build_parser()
-    args = parser.parse_args(rest)
+    try:
+        g, rest = _extract_globals(list(argv))
+        args = parser.parse_args(rest)
+    except RedmineError as e:
+        output.emit_error(e)
+        return e.exit_code
     args.md = bool(g.get("--md"))
     args.json = bool(g.get("--json"))    # 兼容旧用法：默认就是 JSON，--json 仅强制覆盖 --md
     if args.json:
