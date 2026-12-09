@@ -32,6 +32,7 @@ EXIT_USAGE = errmod.EXIT_USAGE
 
 from cmd.config import (
     cmd_config_init,
+    cmd_config_default,
     cmd_config_rename,
     cmd_config_show,
     cmd_config_test,
@@ -178,6 +179,10 @@ def build_parser() -> argparse.ArgumentParser:
     p3.set_defaults(func=cmd_config_test)
     p4 = psub.add_parser("rm")
     p4.set_defaults(func=cmd_config_rm)
+    pd = psub.add_parser("default", help="看/设默认身份（写进 config.json，程序启动即可读到）")
+    pd.add_argument("name", nargs="?", help="要设为默认的身份名；不带则只查看")
+    pd.add_argument("--clear", action="store_true", help="取消默认身份（回到「唯一身份/--profile」规则）")
+    pd.set_defaults(func=cmd_config_default)
     pn = psub.add_parser("rename", help="重命名身份：改配置键 + 搬目录 + 迁凭据")
     pn.add_argument("new", help="新身份名（建议用 Redmine login，如 panzhaoguang）")
     pn.add_argument("--from", dest="old", help="被改的身份名（默认当前解析出的身份）")

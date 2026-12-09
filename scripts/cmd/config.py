@@ -136,6 +136,7 @@ def cmd_config_show(args) -> int:
     masked = ("***" + key[-4:]) if key and len(key) >= 8 else None
     result = {
         "profile": cfg["profile"],
+        "default_profile": cfglib.default_profile(),
         "display_name": cfg.get("display_name"),
         "site": {"slug": cfglib.site_slug_of(cfg["profile"]),
                  "name": cfglib.site_info(cfglib.site_slug_of(cfg["profile"])).get("name"),
@@ -179,9 +180,43 @@ def cmd_config_rm(args) -> int:
         cfglib.save_config_file(data)
         existed_cfg = True
     existed_vault = remove_credential(args.profile)
+    default_cleared = False
+    if data.get("default_profile") == args.profile:
+        data.pop("default_profile", None)
+        cfglib.save_config_file(data)
+        default_cleared = True
     emit(args, {"profile": args.profile,
-                "config_removed": existed_cfg, "credential_removed": existed_vault})
+                "config_removed": existed_cfg, "credential_removed": existed_vault,
+                "default_profile_cleared": default_cleared})
     return EXIT_OK
+def cmd_config_default(args) -> int:
+    """看/设默认身份（写 config.json 的 default_profile，给程序读）。"""
+    data = cfglib._load_config_file()
+    known = cfglib.list_profiles()
+    name = (getattr(args, "name", None) or "").strip()
+    if getattr(args, "clear", False):
+        data.pop("default_profile", None)
+        cfglib.save_config_file(data)
+        emit(args, {"default_profile": None, "cleared": True})
+        return EXIT_OK
+    if not name:
+        emit(args, {"default_profile": data.get("default_profile"),
+                    "resolved": cfglib.resolve_profile(args.profile),
+                    "profiles": known})
+        return EXIT_OK
+    if name not in known:
+        raise RedmineError("PROFILE_NOT_FOUND", f"身份不存在: {name}",
+                           hint="现有身份：" + "、".join(known) + "；先 config init 新建",
+                           exit_code=EXIT_USAGE)
+    data["default_profile"] = name
+    cfglib.save_config_file(data)
+    audit.log("config default", "LOCAL", f"default_profile={name}", {},
+              ok=True, profile=name)
+    emit(args, {"default_profile": name, "resolved": cfglib.resolve_profile(None)},
+         {"default_profile": name})
+    return EXIT_OK
+
+
 def cmd_config_rename(args) -> int:
     """重命名身份：改 config.json 键、搬用户目录、迁凭据、留审计。
 
@@ -214,6 +249,8 @@ def cmd_config_rename(args) -> int:
     dirs = [d for d in cfglib.candidate_dirs(old) if d.is_dir()]
 
     profiles[new] = entry
+    if data.get("default_profile") == old:
+        data["default_profile"] = new
     cfglib.save_config_file(data)
 
     dest = cfglib.profile_dir(new)
@@ -241,7 +278,8 @@ def cmd_config_rename(args) -> int:
 def cmd_profiles(args) -> int:
     known = cfglib.list_profiles()
     current = cfglib.resolve_profile(args.profile)
-    data = {"profiles": known, "current": current if current in known else None}
+    data = {"profiles": known, "current": current if current in known else None,
+            "default_profile": cfglib.default_profile()}
     if current not in known:
         data["hint"] = (f"当前解析到 [{current}]，但它未配置；"
                         "命令请显式带 --profile <身份>，或设 REDMINE_PROFILE")

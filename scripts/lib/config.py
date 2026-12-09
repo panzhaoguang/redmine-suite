@@ -219,18 +219,31 @@ def ensure_layout(profile: str) -> Path:
     return d
 
 
-def resolve_profile(name: str | None = None) -> str:
-    """身份解析：显式 --profile > REDMINE_PROFILE > 唯一身份 > default。
+def default_profile() -> str | None:
+    """config.json 里记的默认身份（给程序读的，人不用记）。
 
-    只配了一个身份时直接用它，避免「改名后忘记加 --profile 又凭空建个
-    default」；配了两个以上就回到 default，让调用方显式指定。
+    只做「未显式指定时用谁」的兜底，不参与目录计算；改它用 `rmx config default <名字>`。
+    """
+    name = (_load_config_file().get("default_profile") or "").strip()
+    return name or None
+
+
+def resolve_profile(name: str | None = None) -> str:
+    """身份解析：--profile > REDMINE_PROFILE > config.default_profile > 唯一身份 > default。
+
+    - `--profile`：临时切换，只影响这一次命令
+    - `REDMINE_PROFILE`：本次 shell 的默认（agent 切人时 export 一句即可）
+    - `config.default_profile`：落盘的默认，程序启动就能读到，不依赖 shell 状态
     """
     if name and name.strip():
         return name.strip()
     env = (os.environ.get("REDMINE_PROFILE") or "").strip()
     if env:
         return env
+    saved = default_profile()
     names = list(_load_config_file().get("profiles", {}).keys())
+    if saved and (not names or saved in names):
+        return saved
     if len(names) == 1:
         return names[0]
     return "default"

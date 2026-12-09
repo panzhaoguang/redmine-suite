@@ -487,6 +487,36 @@ class TestConfigAndAuth(unittest.TestCase):
         self.assertNotIn("plain-key", p.stdout)
         self.assertIn("***", p.stdout)
 
+    def test_default_profile_written_and_used(self):
+        """默认身份写进 config.json：不带 --profile 也能直接用，切换时才给参数/环境变量。"""
+        home = tempfile.mkdtemp(prefix="rmx-default-")
+        env = {"REDMINE_SUITE_HOME": home}
+        for prof, key in (("panzhaoguang", "k1-def"), ("ai", "k2-def")):
+            run_rmx(["config", "init", "--profile", prof, "--url", BASE,
+                     "--api-key-stdin"], env_extra=env, stdin=key + "\n")
+        p = run_rmx(["config", "default", "panzhaoguang", "--json"], env_extra=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["default_profile"], "panzhaoguang")
+        # 不带 --profile：直接用默认身份
+        out = parse_out(run_rmx(["config", "show", "--json"], env_extra=env))
+        self.assertEqual(out["data"]["profile"], "panzhaoguang")
+        # 临时切人：--profile 优先
+        out = parse_out(run_rmx(["config", "show", "--profile", "ai", "--json"], env_extra=env))
+        self.assertEqual(out["data"]["profile"], "ai")
+        # shell 级切换：REDMINE_PROFILE 优先于 config.default_profile
+        out = parse_out(run_rmx(["config", "show", "--json"],
+                                env_extra={**env, "REDMINE_PROFILE": "ai"}))
+        self.assertEqual(out["data"]["profile"], "ai")
+        # 改名跟着走
+        run_rmx(["config", "rename", "panzhao", "--from", "panzhaoguang", "--json"], env_extra=env)
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["default_profile"], "panzhao")
+        # 删掉默认身份后要清空默认标记
+        run_rmx(["config", "rm", "--profile", "panzhao", "--yes", "--json"], env_extra=env)
+        cfg = json.loads((Path(home) / "config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("default_profile", cfg)
+
     def test_project_list_caches_and_agent_can_read(self):
         """project list 要落盘（带参数指纹、1 小时），且第二次命中缓存。"""
         home = tempfile.mkdtemp(prefix="rmx-plist-")
