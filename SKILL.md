@@ -3,7 +3,7 @@ name: redmine-suite
 description: "Redmine 6.x CLI：认证与证书（API Key / 自签 CA / mTLS 客户端证书）、项目查询/改基本信息/成员/版本、问题查询/新建/修改/流转/关闭/重开/指派/备注/子任务/删除、附件上传下载、耗时查记改删、搜索、wiki 读写。参数支持 id 或名称。"
 allowed-tools: Bash, Read
 metadata:
-  version: "2.7.0"
+  version: "2.8.0"
   author: "panzh"
   requires:
     bins: ["python3"]
@@ -15,6 +15,8 @@ metadata:
 # Redmine Suite
 
 用纯 Python 标准库直接调 Redmine 6.x REST API，零第三方依赖。下文 `RMX` = 本技能目录下的 `scripts/rmx`（Windows 用 `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。
+
+若 `scripts/rmx` 报 Permission denied（工作副本可能丢了可执行位），直接用 `python3 scripts/rmx.py` 等价。
 
 本版本保留**基础操作**及全部有原生 REST 端点的操作：认证与证书、项目查询/改基本信息/成员/版本、问题查改建、状态流转、子任务、耗时查记改、枚举、raw 兜底。纯客户端聚合类（报表、日报周报、批量录入、任务树、负载、耗时汇总、常用项目偏好）不包含。
 
@@ -73,7 +75,8 @@ metadata:
 - `--path -` 输出二进制时禁止配 `--jq/--fields`（报 `BINARY_STDOUT_CONFLICT`），先落盘再处理
 - `raw` 默认 200KB 上限：列表按条截断并给 `meta.truncated/total/returned`，dict 超限报 `RESPONSE_TOO_LARGE`；`--max-bytes` 可调，0 不限
 - 参数写错（缺值、未知选项）也是 JSON 错误信封 + 退出码 2，`error.code=BAD_ARGUMENTS`
-- 枚举名称缓存在本机 1 小时；新加的状态/跟踪器解析不到时 CLI 会自动刷新重试，也可显式 `meta statuses --refresh`
+- **本地缓存**（`~/.redmine-suite/cache/`，按服务器分文件）：枚举 1 小时、用户 6 小时、**项目与已存查询 24 小时**。名称解析先查缓存，解析不到会自动刷新一次再试；`--refresh` 全局强制重取（`rmx --refresh issue list ...`）；`project update` 成功后项目缓存立即失效
+- 缓存只影响「名称 → id」这一步，实际读写永远打服务器；怕拿到过期名单就加 `--refresh`
 - `-o json|table|compact` 统一格式开关（`table` 即 `--md`）；`-o csv` 不支持，用 `-o json --jq '...|@csv'`
 - `--md` 人读表格（默认优先）；`--compact` 单行 JSON；`--fields id,subject,status` 只留指定字段；`--brief` 详情摘要；`--quiet` 省略 meta（`warnings` 始终保留）；`--full` 取原始对象（`issue show` 描述默认截断，`--max-desc` 可调）
 - 摘要投影里 `status/tracker/priority/assigned_to` 是**名称字符串**（`.status`）；要对象结构加 `--full` 再用 `.status.name`

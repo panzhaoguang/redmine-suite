@@ -33,6 +33,20 @@ RMX config update --default-project 其他清华工作    # 之后可以不写 -
 找不到会报 `UNKNOWN_NAME`（hint 里列可选值），多义报 `AMBIGUOUS_NAME`。
 用户解析：普通账号走项目成员；管理员再兜底 `/users.json`；`me` 表示当前账号。
 
+## 本地缓存与刷新
+
+| 数据 | 缓存位置 | 寿命 | 说明 |
+|---|---|---|---|
+| 枚举（状态/跟踪器/优先级/活动） | `~/.redmine-suite/cache/cache-<host>-<kind>.json` | 1h | `meta statuses --refresh` 强制刷 |
+| 用户 | 同上 `user` | 6h | 指派/报工解析用 |
+| 项目 | 同上 `project` | 24h | 只存 id/identifier/name/status/parent |
+| 已存查询 | 同上 `query` | 24h | 项目级查询不缓存 |
+
+- 全局 `--refresh`：`RMX --refresh issue list --project 其他清华工作` 跳过缓存重取
+- 解析失败自动刷新一次：新建项目/查询后立刻可用，不用等过期
+- `RMX project update` 成功会清掉项目缓存
+- 缓存只服务名称解析，任何读写仍走服务器；不确定名单是否最新就 `--refresh`
+
 ## 已存查询（自定义 filter）
 
 Redmine 里保存的查询可以直接当过滤器用，不用自己拼条件：

@@ -25,7 +25,21 @@ KINDS = {
 }
 
 _MEM: dict[str, tuple[float, list]] = {}
-TTL = 3600
+
+# 每类数据的缓存寿命：枚举偶尔会被管理员改（只加不删），项目/查询几乎不动。
+TTLS = {"tracker": 3600, "status": 3600, "priority": 3600, "activity": 3600,
+        "project": 86400, "query": 86400, "user": 21600}
+TTL = 3600          # 兼容旧引用
+_FORCE = False      # 全局 --refresh
+
+
+def set_refresh(flag: bool) -> None:
+    global _FORCE
+    _FORCE = bool(flag)
+
+
+def _ttl(kind: str) -> int:
+    return TTLS.get(kind, TTL)
 
 
 def _home() -> Path:
@@ -36,14 +50,14 @@ def _cache_file(client, kind: str) -> Path:
     slug = (getattr(client, "base_url", "") or "").replace("/", "_").replace(":", "_")
     d = _home() / "cache"
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"enum-{slug}-{kind}.json"
+    return d / f"cache-{slug}-{kind}.json"
 
 
 def _load_cached(client, kind: str) -> list | None:
     path = _cache_file(client, kind)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if time.time() - raw.get("ts", 0) > TTL:
+        if time.time() - raw.get("ts", 0) > _ttl(kind):
             return None
         return raw.get("items")
     except (OSError, ValueError):
@@ -52,30 +66,51 @@ def _load_cached(client, kind: str) -> list | None:
 
 def _store_cached(client, kind: str, items: list) -> None:
     try:
-        _cache_file(client, kind).write_text(
-            json.dumps({"ts": int(time.time()), "items": items}, ensure_ascii=False),
-            encoding="utf-8")
+        path = _cache_file(client, kind)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": int(time.time()), "items": items},
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)   # 原子替换，避免并发写出半截 JSON
     except OSError:
         pass
 
 
-def enum_items(client, kind: str, refresh: bool = False) -> list:
-    """取枚举列表（内存 → 磁盘 → HTTP）。"""
-    path, key = KINDS[kind]
+def invalidate(client, kind: str) -> None:
+    """写操作后主动失效（如改了项目名）。"""
+    _MEM.pop(f"{getattr(client, 'base_url', '')}|{kind}", None)
+    try:
+        _cache_file(client, kind).unlink()
+    except OSError:
+        pass
+
+
+def _cached(client, kind: str, fetch, refresh: bool = False) -> list:
+    """内存 → 磁盘 → 抓取；--refresh 强制跳过前两层。"""
+    refresh = refresh or _FORCE
     ck = f"{getattr(client, 'base_url', '')}|{kind}"
     if not refresh:
         hit = _MEM.get(ck)
-        if hit and time.time() - hit[0] <= TTL:
+        if hit and time.time() - hit[0] <= _ttl(kind):
             return hit[1]
         cached = _load_cached(client, kind)
         if cached is not None:
             _MEM[ck] = (time.time(), cached)
             return cached
-    data = client.get(path) or {}
-    items = data.get(key, []) or []
+    items = fetch() or []
     _MEM[ck] = (time.time(), items)
     _store_cached(client, kind, items)
     return items
+
+
+def enum_items(client, kind: str, refresh: bool = False) -> list:
+    """取枚举列表（内存 → 磁盘 → HTTP）。"""
+    path, key = KINDS[kind]
+
+    def fetch():
+        data = client.get(path) or {}
+        return data.get(key, []) or []
+
+    return _cached(client, kind, fetch, refresh)
 
 
 def _pick(kind: str, value: str, items: list, field: str = "id"):
@@ -117,6 +152,16 @@ def resolve_enum(client, kind: str, value):
         return _pick(kind, s, enum_items(client, kind, refresh=True))
 
 
+def project_items(client, refresh: bool = False) -> list:
+    """项目列表缓存：名称解析用，只留 id/identifier/name/status/parent。"""
+    def fetch():
+        projects, _meta = client.get_all("/projects.json")
+        return [{"id": p.get("id"), "identifier": p.get("identifier"),
+                 "name": p.get("name"), "status": p.get("status"),
+                 "parent": p.get("parent")} for p in projects]
+    return _cached(client, "project", fetch, refresh)
+
+
 def resolve_project(client, value):
     """项目 id / identifier / 名称 → 数字 id（只想原样传的可不调用）。"""
     if value in (None, ""):
@@ -125,17 +170,15 @@ def resolve_project(client, value):
     if s.isdigit():
         return int(s)
     try:
-        data = client.get(f"/projects/{s}.json") or {}
-        pid = (data.get("project") or {}).get("id")
-        if pid:
-            return pid
-    except Exception:  # noqa: BLE001 - 标识符查不到就走名称匹配，不让网络/编码异常冒到用户面前
-        pass
-    # 再按名称在项目列表里找（分页拉全量，项目多时一次 limit=100 不够）
-    try:
-        projects, _meta = client.get_all("/projects.json")
-    except Exception:  # noqa: BLE001
-        projects = (client.get("/projects.json", {"limit": 100}) or {}).get("projects", [])
+        return _match_project(project_items(client), value, s)
+    except RedmineError as e:
+        if e.code != "UNKNOWN_NAME":
+            raise
+        # 缓存里没有：可能是新建项目，强制刷新一次再试（不必等 24h 过期）
+        return _match_project(project_items(client, refresh=True), value, s)
+
+
+def _match_project(projects, value, s):
     hits = [p for p in projects if p.get("name") == s or p.get("identifier") == s]
     if not hits:
         hits = [p for p in projects if s.lower() in str(p.get("name", "")).lower()]
@@ -216,6 +259,16 @@ def list_queries(client, project_id=None) -> list:
     return data.get("queries", []) or []
 
 
+def query_items(client, project_id=None, refresh: bool = False) -> list:
+    """已存查询缓存（全局查询 24h；项目级查询每次现取，因为与项目绑定）。"""
+    if project_id:
+        items = list_queries(client, project_id)
+        seen = {i.get("id") for i in items}
+        items += [q for q in list_queries(client) if q.get("id") not in seen]
+        return items
+    return _cached(client, "query", lambda: list_queries(client), refresh)
+
+
 def resolve_query(client, value, project_id=None):
     """把已存查询的名称换成 id；数字原样返回。"""
     if value in (None, ""):
@@ -223,8 +276,9 @@ def resolve_query(client, value, project_id=None):
     s = str(value).strip()
     if s.isdigit():
         return int(s)
-    items = list_queries(client, project_id)
-    if project_id:
-        seen = {i.get("id") for i in items}
-        items += [q for q in list_queries(client) if q.get("id") not in seen]
-    return _pick("查询", s, items)
+    try:
+        return _pick("查询", s, query_items(client, project_id))
+    except RedmineError as e:
+        if e.code != "UNKNOWN_NAME":
+            raise
+        return _pick("查询", s, query_items(client, project_id, refresh=True))

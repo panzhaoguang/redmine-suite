@@ -193,11 +193,18 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/users.json":
             self._send(403, {"errors": ["Administrator permission required"]})
         elif path == "/projects.json":
+            bump_state("get_projects")
             # 完全兼容模式：尊重 offset/limit
             batch = PROJECTS[offset:offset + limit]
             self._send(200, {"projects": batch, "total_count": len(PROJECTS),
                              "offset": offset, "limit": limit})
+        elif path == "/_state":
+            try:
+                self._send(200, json.loads(STATE_FILE.read_text()))
+            except Exception:
+                self._send(200, {})
         elif path == "/queries.json":
+            bump_state("get_queries")
             self._send(200, {"queries": QUERIES, "total_count": len(QUERIES)})
         elif path == "/issues.json":
             all_items = [make_issue(i) for i in range(1, TOTAL_ISSUES + 1)]
@@ -401,6 +408,9 @@ class Handler(BaseHTTPRequestHandler):
             if "name" in proj and not proj["name"]:
                 self._send(422, {"errors": ["Name cannot be blank"]})
                 return
+            for item in PROJECTS:
+                if item["id"] == pid:
+                    item.update({k: v for k, v in proj.items() if k != "id"})
             bump_state("projects_updated")
             self._send(204, "")
             return

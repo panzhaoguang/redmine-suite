@@ -941,10 +941,11 @@ def _md_projects(projects) -> str:
 
 def cmd_project_show(args) -> int:
     client, cfg = make_client(args)
+    pid = resolvelib.resolve_project(client, args.id)
     params = {"include": args.include} if args.include else None
     t0 = time.time()
-    data = client.get(f"/projects/{args.id}.json", params)
-    audit_call(args, client, "GET", f"/projects/{args.id}.json", params, t0=t0)
+    data = client.get(f"/projects/{pid}.json", params)
+    audit_call(args, client, "GET", f"/projects/{pid}.json", params, t0=t0)
     emit(args, (data or {}).get("project", data))
     return EXIT_OK
 
@@ -984,11 +985,13 @@ def cmd_project_update(args) -> int:
     t0 = time.time()
     client.request("PUT", path, body=payload)
     audit_call(args, client, "PUT", path, t0=t0)
+    resolvelib.invalidate(client, "project")   # 名称可能变了，解析缓存立刻失效
     emit(args, {"id": args.id, "updated": te})
     return EXIT_OK
 
 def cmd_project_members(args) -> int:
     client, cfg = make_client(args)
+    args.id = resolvelib.resolve_project(client, args.id)
     warnings = []
     t0 = time.time()
     members, meta = client.get_all(f"/projects/{args.id}/memberships.json")
@@ -1021,6 +1024,7 @@ def cmd_project_members(args) -> int:
 
 def cmd_project_versions(args) -> int:
     client, cfg = make_client(args)
+    args.id = resolvelib.resolve_project(client, args.id)
     params = {}
     if args.status:
         params["status"] = args.status
@@ -2142,7 +2146,7 @@ def _common_options(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
 
 
 GLOBAL_FLAG = ("--md", "--dry-run", "--yes", "--json",
-               "--compact", "--quiet", "--full", "--brief")
+               "--compact", "--quiet", "--full", "--brief", "--refresh")
 GLOBAL_VALUE = ("--profile", "--as", "--fields", "--max-desc", "--timeout",
                 "--jq", "-q", "-o", "--output")
 
@@ -2533,6 +2537,8 @@ def main(argv=None) -> int:
     args.quiet = bool(g.get("--quiet"))
     args.full = bool(g.get("--full"))
     args.brief = bool(g.get("--brief"))
+    args.refresh = bool(g.get("--refresh"))
+    resolvelib.set_refresh(args.refresh)
     args.fields = g.get("--fields")
     args.max_desc = int(g["--max-desc"]) if g.get("--max-desc") else 500
     args.timeout = int(g["--timeout"]) if g.get("--timeout") else None

@@ -489,6 +489,61 @@ class TestTime(unittest.TestCase):
         self.assertEqual(out["data"]["hours"], 1.5)
 
 
+def mock_state():
+    import urllib.request
+    with urllib.request.urlopen(f"{BASE}/_state", timeout=10) as r:
+        return json.loads(r.read().decode())
+
+
+class TestLocalCache(unittest.TestCase):
+    """项目/查询列表本地缓存：默认命中、--refresh 绕过、写后失效。"""
+
+    def _home(self):
+        return tempfile.mkdtemp(prefix="rmx-cache-")
+
+    def test_project_show_by_name(self):
+        out = parse_out(run_rmx(["project", "show", "VPP DR 平台", "--json"],
+                                env_extra=online()))
+        self.assertEqual(out["data"]["id"], 1)
+
+    def test_second_call_uses_cache(self):
+        home = self._home()
+        env = dict(online(), REDMINE_SUITE_HOME=home)
+        run_rmx(["project", "show", "VPP DR 平台", "--json"], env_extra=env)
+        before = mock_state().get("get_projects", 0)
+        run_rmx(["project", "show", "VPP DR 平台", "--json"], env_extra=env)
+        self.assertEqual(mock_state().get("get_projects", 0), before)
+
+    def test_refresh_forces_fetch(self):
+        home = self._home()
+        env = dict(online(), REDMINE_SUITE_HOME=home)
+        run_rmx(["project", "show", "VPP DR 平台", "--json"], env_extra=env)
+        before = mock_state().get("get_projects", 0)
+        run_rmx(["project", "show", "VPP DR 平台", "--json", "--refresh"], env_extra=env)
+        self.assertGreater(mock_state().get("get_projects", 0), before)
+
+    def test_project_rename_invalidates_cache(self):
+        home = self._home()
+        env = dict(online(), REDMINE_SUITE_HOME=home)
+        run_rmx(["project", "show", "VPP DR 平台", "--json"], env_extra=env)
+        parse_out(run_rmx(["project", "update", "1", "--name", "VPP DR 平台2",
+                           "--yes", "--json"], env_extra=env))
+        out = parse_out(run_rmx(["project", "show", "VPP DR 平台2", "--json"],
+                                env_extra=env))
+        self.assertEqual(out["data"]["id"], 1)
+
+    def test_query_name_uses_cache(self):
+        home = self._home()
+        env = dict(online(), REDMINE_SUITE_HOME=home)
+        run_rmx(["issue", "list", "--query", "A1-我被指派的问题", "--limit", "1",
+                 "--json"], env_extra=env)
+        before = mock_state().get("get_queries", 0)
+        out = parse_out(run_rmx(["issue", "list", "--query", "A1-我被指派的问题",
+                                 "--limit", "1", "--json"], env_extra=env))
+        self.assertEqual(out["meta"]["query_id"], 1)
+        self.assertEqual(mock_state().get("get_queries", 0), before)
+
+
 class TestSavedQueries(unittest.TestCase):
     """已存查询：列出来 + 按 id/名称调用。"""
 
