@@ -1,3 +1,7 @@
 #!/usr/bin/env sh
-# rmx 短入口：定位到同目录 rmx.py，透传全部参数
-exec python3 "$(dirname "$0")/rmx.py" "$@"
+# rmx 短入口：定位到同目录 rmx.py，透传全部参数（优先 python3，没有则退回 python）
+here="$(dirname "$0")"
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$here/rmx.py" "$@"
+fi
+exec python "$here/rmx.py" "$@"

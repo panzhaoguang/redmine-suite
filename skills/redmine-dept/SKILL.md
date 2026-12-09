@@ -6,7 +6,7 @@ allowed-tools: Bash, Read
 
 # 部门负责人 · Redmine 场景包
 
-`RMX` = `scripts/rmx`；单项目单条操作直接用顶层命令。
+`RMX` = redmine-suite 目录下的 `scripts/rmx`；单项目单条操作直接用顶层命令。
 
 **跨项目汇总**
 ```bash

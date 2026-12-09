@@ -6,7 +6,7 @@ allowed-tools: Bash, Read
 
 # 产品 · Redmine 场景包
 
-`RMX` = `scripts/rmx`；单条建/查/改 issue 直接用顶层命令，不必读本文件。
+`RMX` = redmine-suite 目录下的 `scripts/rmx`；单条建/查/改 issue 直接用顶层命令，不必读本文件。
 
 **批量录入**（先给用户看计划全文）
 1. 确认项目 id、tracker_id、版本 id、默认指派人

@@ -38,13 +38,18 @@ def emit_ok(data, meta: dict | None = None, md: str | None = None,
             quiet: bool = False) -> None:
     """按契约输出成功结果。md 非空时输出 Markdown（--md 模式），否则输出 JSON。
 
-    compact=True 输出单行紧凑 JSON（省 token）；quiet=True 省略 meta。
+    compact=True 输出单行紧凑 JSON（省 token）；quiet=True 省略 meta，
+    但 meta.warnings（权限降级/口径提示）任何时候都不能被静默，始终保留。
     """
     if md is not None:
         print(md)
         return
     payload = {"ok": True, "data": data}
-    if not quiet:
+    if quiet:
+        warnings = (meta or {}).get("warnings") or []
+        if warnings:
+            payload["meta"] = {"warnings": warnings}
+    else:
         payload["meta"] = meta or {}
     stream = sys.stderr if to_stderr else sys.stdout
     if compact:

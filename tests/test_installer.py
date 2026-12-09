@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,11 +18,12 @@ INSTALLER = str(ROOT / "install.py")
 
 
 def current_version() -> str:
-    """动态读套件版本，避免测试与版本号硬耦合。"""
-    for line in (ROOT / "SKILL.md").read_text(encoding="utf-8").splitlines():
-        if line.startswith("version:"):
-            return line.split(":", 1)[1].strip().strip('"')
-    raise RuntimeError("SKILL.md 缺 version 行")
+    """动态读套件版本（SKILL.md 的 metadata.version），避免测试与版本号硬耦合。"""
+    text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    m = re.search(r'^\s*version:\s*["\']?([^"\'\s#]+)', text, re.M)
+    if not m:
+        raise RuntimeError("SKILL.md 缺 version")
+    return m.group(1)
 
 
 def run_installer(args, env_extra=None):
@@ -62,11 +64,12 @@ class TestInstaller(unittest.TestCase):
         self.assertTrue((target / "SKILL.md").is_file())
         self.assertTrue((target / "scripts" / "rmx.py").is_file())
         ver = [l for l in (target / "SKILL.md").read_text().splitlines()
-               if l.startswith("version:")][0]
-        self.assertIn(f'"{current_version()}"', ver)
-        # 排除项不应被复制
+               if l.strip().startswith("version:")][0]
+        self.assertIn(current_version(), ver)
+        # 排除项不应被复制：缓存、仓库元数据、测试目录
         self.assertFalse(list(target.rglob("__pycache__")))
-        self.assertFalse((target / "tests" / "certs").exists())
+        self.assertFalse((target / "tests").exists())
+        self.assertFalse((target / ".git").exists())
 
     def test_backup_on_reinstall(self):
         run_installer(["--skills-dir", self.skills, "--yes"])

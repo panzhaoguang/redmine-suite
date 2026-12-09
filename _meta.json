@@ -1,6 +1,6 @@
 {
   "slug": "redmine-suite",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Redmine 6.x 项目管理套件：统一 CLI + 5 个可选场景子技能（产品/项目/部门/开发/简报），凭据走系统保险箱，支持自签 CA 与 p12 一键 mTLS",
   "createdAt": 1763300000000
 }

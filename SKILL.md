@@ -1,11 +1,10 @@
 ---
 name: redmine-suite
-description: "Redmine 6.x 项目管理 CLI：查/改项目、问题、耗时、成员、版本与报表，支持报工、需求建单、任务树、健康度、日报周报。用于任何 Redmine 读写与统计。"
-version: "1.6.0"
-author: "panzh"
+description: "Redmine 6.x 项目管理 CLI：查改项目、问题(issue)、工时/耗时/报工、成员、版本/里程碑/排期，支持需求单建单与批量录入、任务树、健康度、负载、超期催办、流转、日报周报。用于任何 Redmine 读写与统计。"
 allowed-tools: Bash, Read
-display_name: "redmine-suite"
 metadata:
+  version: "1.6.1"
+  author: "panzh"
   requires:
     bins: ["python3"]
   cliHelp: "scripts/rmx --help"
@@ -13,7 +12,7 @@ metadata:
 
 # Redmine Suite
 
-统一 CLI 操作 Redmine 6.x REST API，纯标准库零依赖。下文 `RMX` = `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。
+统一 CLI 操作 Redmine 6.x REST API，纯标准库零依赖。下文 `RMX` = 本技能目录下的 `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。执行过一次 `RMX install --yes` 后可直接写 `rmx ...`。
 
 ## 0. 意图直达（单查单改直接执行，不要路由子技能）
 
@@ -30,22 +29,23 @@ metadata:
 
 写操作三态：`--dry-run` 预览 → 确认（TTY 输 yes / 非交互加 `--yes`）→ 审计。批量 >5 条另需 `--confirm-batch`。
 
-会话开始先 `RMX prefs show`：已存常用项目、别名（`--project DR平台` 直接可用）、快捷指令（`RMX run 今日待办`）就直接用，别再问。
+项目别名在解析 `--project` 时自动生效（如 `--project DR平台`），不必预先查询；只有用户提到“常用项目/别名/快捷指令”或要设置默认值时才跑 `RMX prefs show`，已有的别名和快捷指令（`RMX run 今日待办`）直接用，别再问。
 
 ## 1. 配置（首次 / 变更）
 
 1. `RMX setup` 探测：已配置回 `already_configured`，否则回引导步骤。
 2. 写入（Key 走管道，永不进命令行）：`echo <KEY> | RMX config init --url https://<地址> --api-key-stdin`
 3. 一键自检：`RMX start`（配置+连通+偏好，并给出下一步）；细节排错用 `RMX doctor`
-4. 换地址/Key/CA：`RMX config update [--url ... | --ca-bundle ...]`；Key 同走 `--api-key-stdin`
-5. mTLS（报 `400 No required SSL certificate was sent` 才需要）：`RMX mtls <user.p12> --yes` 一步完成转换+挂载+验证；有密码加 `--pass-stdin`
+4. 可选短命令：`RMX install --yes` 把 `rmx` 装进用户目录（不改 PATH，不在 PATH 时会提示怎么加）
+5. 换地址/Key/CA：`RMX config update [--url ... | --ca-bundle ...]`；Key 同走 `--api-key-stdin`
+6. mTLS（报 `400 No required SSL certificate was sent` 才需要）：`RMX mtls <user.p12> --yes` 一步完成转换+挂载+验证；有密码加 `--pass-stdin`
 
 排障与证书细节见 `references/ca-and-tls.md`；Key 混入控制字符（带 Key 返回 400 空响应体）由 CLI 自动清洗并在 `key_sanitized` 回报。
 
 ## 2. 输出与判读
 
 - 默认 JSON `{"ok":true,"data":...,"meta":{}}`；错误 `{"ok":false,"error":{"code","message","hint","errors"}}` 走 stderr
-- `--md` 人读表格（**默认优先用**）；`--compact` 紧凑 JSON；`--fields id,subject,status` 只留指定字段（作用于列表摘要字段，`--full` 取原始对象）；`--brief` 详情摘要 + 最近 3 条评论；`--max-desc 500` 截断描述（`--full` 不截断）
+- `--md` 人读表格（**默认优先用**）；`--compact` 紧凑 JSON；`--fields id,subject,status` 只留指定字段（作用于列表摘要字段，`--full` 取原始对象）；`--brief` 详情摘要 + 最近 3 条评论；`--quiet` 省略 meta 计数（`warnings` 始终保留）；`issue show` 的描述默认截断到 500 字，`--full` 看完整
 - 退出码：0 成功 / 2 参数 / 3 认证 / 4 网络或 TLS / 5 权限 / 6 校验 422 / 10 需确认
 - **只信 `ok` 与退出码**，不要从文字里猜；`meta.warnings` 的降级与口径提示必须转述；统计必须带口径（open/closed/时间窗）
 
@@ -67,6 +67,4 @@ metadata:
 
 需求池/批量录入/版本规划 → `skills/redmine-product/`；健康度/WBS/催办/周会 → `skills/redmine-project/`；跨项目/部门人力 → `skills/redmine-dept/`；个人待办与报工 → `skills/redmine-dev/`；定时简报 → `skills/redmine-digest/`。
 词义：工时→`time`；排期→`project versions`/`issue --due`；需求单条→`issue`，成批→`redmine-product`。
-
-> 1.6.0 由 AI 优化（文档瘦身、输出精简、命名统一），改动清单见 `CHANGELOG.md`。
 

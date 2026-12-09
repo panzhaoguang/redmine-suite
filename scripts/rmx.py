@@ -1058,6 +1058,97 @@ def cmd_start(args) -> int:
     return EXIT_OK
 
 
+LAUNCHER_MARK = "redmine-suite launcher"
+
+
+def _launcher_dir_default() -> Path:
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "redmine-suite" / "bin"
+    return Path.home() / ".local" / "bin"
+
+
+def _on_path(directory: Path) -> bool:
+    try:
+        want = directory.resolve()
+    except OSError:
+        return False
+    for p in os.environ.get("PATH", "").split(os.pathsep):
+        try:
+            if p and Path(os.path.expanduser(p)).resolve() == want:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def cmd_install_launcher(args) -> int:
+    """把 `rmx` 短命令装到用户目录（不改 PATH、不写系统目录）。
+
+    同样走写操作三态门禁：--dry-run 预览 → 确认（--yes）→ 写入。
+    目标位置已有非本套件生成的同名文件时拒绝覆盖（需 --force）。
+    """
+    suite_dir = Path(os.path.dirname(os.path.abspath(__file__))).parent
+    target_dir = Path(os.path.expanduser(args.dir)) if args.dir else _launcher_dir_default()
+    is_win = os.name == "nt"
+    target = target_dir / ("rmx.cmd" if is_win else "rmx")
+    script = suite_dir / "scripts" / "rmx.py"
+
+    if is_win:
+        content = ("@echo off\r\n"
+                   f"rem {LAUNCHER_MARK}\r\n"
+                   "where py >nul 2>nul\r\n"
+                   "if not errorlevel 1 (\r\n"
+                   f'  py -3 "{script}" %*\r\n'
+                   ") else (\r\n"
+                   f'  python "{script}" %*\r\n'
+                   ")\r\n")
+    else:
+        content = ("#!/usr/bin/env sh\n"
+                   f"# {LAUNCHER_MARK}\n"
+                   f'script="{script}"\n'
+                   'if command -v python3 >/dev/null 2>&1; then\n'
+                   '  exec python3 "$script" "$@"\n'
+                   'fi\n'
+                   'exec python "$script" "$@"\n')
+
+    plan = {"target": str(target), "on_path": _on_path(target_dir),
+            "points_to": str(script), "already_exists": target.exists()}
+    if args.dry_run:
+        emit(args, {"dry_run": True, "plan": plan})
+        return EXIT_OK
+    if target.exists():
+        try:
+            is_ours = LAUNCHER_MARK in target.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            is_ours = False
+        if not is_ours and not args.force:
+            raise RedmineError(
+                "LAUNCHER_EXISTS",
+                f"{target} 已存在且不是本套件生成的文件，未覆盖",
+                hint="确认可覆盖后加 --force 重跑，或用 --dir 指定其他目录。",
+                exit_code=EXIT_USAGE)
+    confirm_or_exit(args, f"写入启动器 {target}")
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8", newline="")
+    if not is_win:
+        os.chmod(tmp, 0o755)
+    os.replace(tmp, target)
+
+    on_path = _on_path(target_dir)
+    hint = None
+    if not on_path:
+        if is_win:
+            hint = f"{target_dir} 不在 PATH 中：把它加入用户环境变量 PATH 后重开终端"
+        else:
+            hint = f"{target_dir} 不在 PATH 中：把 `export PATH=\"$PATH:{target_dir}\"` 加入 ~/.bashrc 或 ~/.zshrc"
+    emit(args, {"installed": str(target), "on_path": on_path,
+                "test": "rmx me" if on_path else f"{target} me", "hint": hint})
+    return EXIT_OK
+
+
 def socket_getaddrinfo(host):
     import socket
     return socket.getaddrinfo(host, 443)
@@ -1319,19 +1410,54 @@ def cmd_issue_list(args) -> int:
     return EXIT_OK
 
 
+def _md_issue(issue: dict, max_desc: int | None) -> str:
+    """issue show --md：人读摘要（标题行 + 关键字段 + 描述 + 最近 3 条评论）。"""
+    desc = issue.get("description") or ""
+    if max_desc and len(desc) > max_desc:
+        desc = desc[:max_desc] + f"…(已截断，原文 {len(desc)} 字，--full 查看完整)"
+    p = output.pick
+    facts = [f"状态：{p(issue, 'status', 'name', default='?')}",
+             f"跟踪：{p(issue, 'tracker', 'name', default='?')}",
+             f"优先级：{p(issue, 'priority', 'name', default='?')}",
+             f"指派：{p(issue, 'assigned_to', 'name', default='未指派')}",
+             f"进度：{issue.get('done_ratio', 0)}%",
+             f"到期：{issue.get('due_date') or '-'}",
+             f"更新：{issue.get('updated_on') or '-'}"]
+    parent = p(issue, "parent", "id")
+    if parent:
+        facts.append(f"父任务：#{parent}")
+    lines = [f"## #{issue.get('id')} {issue.get('subject')}", "", "- " + " | ".join(facts)]
+    if desc:
+        lines += ["", "### 描述", desc]
+    all_j = issue.get("journals") or []
+    noted = [j for j in all_j if (j.get("notes") or "").strip()]
+    if noted:
+        lines += ["", f"### 最近评论（共 {len(all_j)} 条，显示最近 {min(3, len(noted))} 条）"]
+        for j in noted[-3:]:
+            who = p(j, "user", "name", default=str(p(j, "user", "id", default="?")))
+            lines.append(f"- {j.get('created_on')} {who}：{(j.get('notes') or '').strip()}")
+    return "\n".join(lines)
+
+
 def cmd_issue_show(args) -> int:
     client, cfg = make_client(args)
     include = args.include
-    if getattr(args, "brief", False) and not include:
-        include = "journals"      # --brief 需要评论才能给摘要
+    brief = bool(getattr(args, "brief", False))
+    if (brief or args.md) and not include:
+        include = "journals"      # 摘要/markdown 需要评论
     params = {"include": include} if include else None
     t0 = time.time()
     data = client.get(f"/issues/{args.id}.json", params)
     audit_call(args, client, "GET", f"/issues/{args.id}.json", params, t0=t0)
     issue = (data or {}).get("issue", data)
-    if getattr(args, "brief", False):
-        issue = output.brief_issue(issue)
-    emit(args, issue)
+    full = bool(getattr(args, "full", False))
+    max_desc = None if full else getattr(args, "max_desc", 500)
+    if args.md:
+        emit(args, None, md=_md_issue(issue, max_desc))
+    elif brief:
+        emit(args, output.brief_issue(issue))
+    else:
+        emit(args, output.truncate_descriptions(issue, max_desc))
     return EXIT_OK
 
 
@@ -2464,14 +2590,16 @@ def cmd_raw(args) -> int:
 # ================================================================ emit helper
 
 def emit(args, data, meta=None, md=None):
-    """统一输出：按全局开关做字段投影/描述截断/紧凑 JSON（md 模式原样输出）。"""
+    """统一输出：按全局开关做字段投影/紧凑 JSON（md 模式原样输出）。
+
+    描述截断只由 cmd_issue_show 负责，不在这里做：dry-run 预览与非 issue 命令
+    的 description 必须原样输出，否则预览与实际写入的内容不一致。
+    """
     if md is None:
         fields = getattr(args, "fields", None)
         if fields:
             data = output.restrict_fields(
                 data, [f.strip() for f in fields.split(",") if f.strip()])
-        limit = None if getattr(args, "full", False) else getattr(args, "max_desc", 500)
-        data = output.truncate_descriptions(data, limit)
     output.emit_ok(data, meta, md=md,
                    compact=getattr(args, "compact", False),
                    quiet=getattr(args, "quiet", False))
@@ -2579,6 +2707,10 @@ def build_parser() -> argparse.ArgumentParser:
     psu.set_defaults(func=cmd_setup)
     sub.add_parser("doctor").set_defaults(func=cmd_doctor)
     sub.add_parser("start", help="首用自检：配置+连通+偏好，并给出下一步").set_defaults(func=cmd_start)
+    pi = sub.add_parser("install", help="把 rmx 短命令装到用户目录（不改 PATH）")
+    pi.add_argument("--dir", help="安装目录（默认 ~/.local/bin，Windows 为 %LOCALAPPDATA%\\redmine-suite\\bin）")
+    pi.add_argument("--force", action="store_true", help="覆盖非本套件生成的同名文件")
+    pi.set_defaults(func=cmd_install_launcher)
     sub.add_parser("me").set_defaults(func=cmd_me)
 
     # prefs（个人偏好，不属于 skill 内容，存 ~/.redmine-suite/prefs.json）

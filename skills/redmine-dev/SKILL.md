@@ -6,7 +6,7 @@ allowed-tools: Bash, Read
 
 # 个人工作流 · Redmine 场景包
 
-`RMX` = `scripts/rmx`；单条报工/改状态直接用顶层命令。
+`RMX` = redmine-suite 目录下的 `scripts/rmx`；单条报工/改状态直接用顶层命令。
 
 **我的看板**：`RMX report dev --md`（open 待办 / 今日到期 / 超期 / 近 7 天工时，一张表）
 

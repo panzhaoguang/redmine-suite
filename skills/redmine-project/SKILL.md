@@ -6,7 +6,7 @@ allowed-tools: Bash, Read
 
 # 项目经理 · Redmine 场景包
 
-`RMX` = `scripts/rmx`；单条 issue 改状态/改指派直接用顶层命令。
+`RMX` = redmine-suite 目录下的 `scripts/rmx`；单条 issue 改状态/改指派直接用顶层命令。
 
 **健康度速览（周会开场）**
 ```bash

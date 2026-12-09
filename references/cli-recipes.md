@@ -1,6 +1,6 @@
 # 命令配方（cli-recipes）
 
-`RMX` = `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`）。单条查/改见 SKILL.md 速查表，此处只列参数细节与组合用法。
+`RMX` = redmine-suite 目录下的 `scripts/rmx`（Windows `scripts/rmx.cmd`；兜底 `python3 scripts/rmx.py`；装过 `RMX install` 后就是 `rmx`）。单条查/改见 SKILL.md 速查表，此处只列参数细节与组合用法。
 
 ## 查询
 
@@ -51,6 +51,7 @@ RMX config update --url https://新地址            # 单项变更；交互式�
 RMX config show --show-source
 RMX config test
 RMX doctor
+RMX install --dry-run                           # 预览把 rmx 短命令装到哪；--yes 执行，--dir 指定目录
 RMX cert from-p12 user.p12 --yes                # 手动转 PEM（mtls 已含此步）
 RMX mtls user.p12 --yes
 RMX raw --method GET --path /issues.json --param project_id=1 --param status_id=open
@@ -60,7 +61,7 @@ echo '{"issue":{"subject":"改标题"}}' | RMX raw --method PUT --path /issues/1
 ## 偏好与多实例
 
 ```bash
-RMX prefs show                                  # 会话开始先看
+RMX prefs show                                  # 看/改常用项目、别名、快捷指令时才需要（别名解析自动生效）
 RMX prefs refresh                               # 项目列表缓存（>7 天 stale 会提示）
 RMX prefs set --default-project 1 --time-activity 9
 RMX prefs alias add DR平台 1                     # 之后 --project DR平台 可用

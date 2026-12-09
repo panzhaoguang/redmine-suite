@@ -210,6 +210,38 @@ class TestEndToEnd(unittest.TestCase):
         out = parse_out(p)
         self.assertIn("已截断", out["data"]["description"])
 
+    def test_issue_show_full_keeps_description(self):
+        p = run_rmx(["issue", "show", "100", "--max-desc", "2", "--full"], env_extra=self.ENV)
+        out = parse_out(p)
+        self.assertNotIn("已截断", out["data"]["description"])
+
+    def test_issue_show_md(self):
+        p = run_rmx(["issue", "show", "100", "--md"], env_extra=self.ENV)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(p.stdout.lstrip().startswith("## #100 "), p.stdout[:80])
+        self.assertIn("状态：", p.stdout)
+
+    def test_truncation_not_applied_to_dry_run_payload(self):
+        """dry-run 预览必须与实际写入一致：描述不被默认截断。"""
+        long_desc = "需求描述" * 300
+        p = run_rmx(["issue", "create", "--project", "1", "--subject", "x",
+                     "--desc", long_desc, "--dry-run"], env_extra=self.ENV)
+        out = parse_out(p)
+        self.assertEqual(out["data"]["payload"]["issue"]["description"], long_desc)
+
+    def test_quiet_keeps_warnings(self):
+        base = run_rmx(["project", "members", "1", "--with-users"], env_extra=self.ENV)
+        self.assertTrue(parse_out(base)["meta"].get("warnings"))
+        p = run_rmx(["project", "members", "1", "--with-users", "--quiet"], env_extra=self.ENV)
+        out = parse_out(p)
+        self.assertNotIn("total", out["meta"])
+        self.assertTrue(out["meta"].get("warnings"))
+
+    def test_quiet_no_meta_without_warnings(self):
+        p = run_rmx(["issue", "list", "--quiet"], env_extra=self.ENV)
+        out = parse_out(p)
+        self.assertEqual(set(out.keys()), {"ok", "data"})
+
     def test_issue_list_date_filter_urlencoded(self):
         p = run_rmx(["issue", "list", "--updated-since", "2026-11-01", "--json"],
                     env_extra=self.ENV)

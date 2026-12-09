@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -20,6 +21,7 @@ MIN_PY = (3, 9)
 IGNORE = shutil.ignore_patterns(
     "__pycache__", "*.pyc", "*.pyo", ".DS_Store", "Thumbs.db",
     "_mock_state.json", ".rmx-import-state.json", "certs", "_backups",
+    ".git", ".gitignore", "tests",
 )
 
 
@@ -82,13 +84,13 @@ def detect_skills_dir() -> Path:
 
 
 def read_version(src: Path) -> str:
+    """读 SKILL.md 的版本号：兼容顶层 version: 与 metadata.version 两种写法。"""
     skill_md = src / "SKILL.md"
     if not skill_md.is_file():
         raise SystemExit(f"[redmine-suite] 错误: 源目录不像套件（缺 SKILL.md）: {src}")
-    for line in skill_md.read_text(encoding="utf-8").splitlines():
-        if line.startswith("version:"):
-            return line.split(":", 1)[1].strip().strip('"').strip("'")
-    return "unknown"
+    text = skill_md.read_text(encoding="utf-8")
+    m = re.search(r'^\s*version:\s*["\']?([^"\'\s#]+)', text, re.M)
+    return m.group(1) if m else "unknown"
 
 
 def make_backup(target: Path, skills: Path, new_version: str, yes: bool) -> Path | None:
@@ -147,7 +149,7 @@ def do_install(src: Path, skills: Path, args) -> int:
         skills.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, tmp, ignore=IGNORE)
         # 完整性校验
-        required = ["SKILL.md", "scripts/rmx.py", "scripts/lib/client.py", "INSTALL.md"]
+        required = ["SKILL.md", "scripts/rmx.py", "scripts/lib/client.py", "references/cli-recipes.md"]
         missing = [r for r in required if not (tmp / r).is_file()]
         if missing:
             raise SystemExit(f"[redmine-suite] 错误: 复制后校验失败，缺文件: {missing}")
@@ -169,7 +171,7 @@ def do_install(src: Path, skills: Path, args) -> int:
     say(f"已安装 v{version} → {target}")
     if backup:
         say(f"旧版备份: {backup}")
-    say("下一步: 重启 Agent 会话 → 运行 rmx setup 完成配置 → rmx doctor 自检")
+    say("下一步: 重启 Agent 会话 → rmx start 自检（未配置会给出 config init 的命令）")
     return 0
 
 
@@ -197,7 +199,7 @@ def main(argv=None) -> int:
     p.add_argument("--source-dir", default=str(Path(__file__).resolve().parent),
                    help="套件源目录（默认脚本所在目录）")
     p.add_argument("--skills-dir", default=None,
-                   help="skills 安装目录（默认探测 ~/.codebuddy 或 ~/.workbuddy）")
+                   help="skills 安装目录（默认探测 ~/.claude、~/.codebuddy、~/.workbuddy 下的 skills）")
     p.add_argument("--dry-run", action="store_true", help="预览，不写文件")
     p.add_argument("--yes", action="store_true", help="非交互确认")
     p.add_argument("--no-backup", action="store_true", help="不备份旧版（默认备份）")
